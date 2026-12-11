@@ -100,6 +100,7 @@ func TestNoRemovingFromSavedPlaylist(t *testing.T) {
 // The sidebar's plus asks for a name, and Enter makes the playlist so
 // named.
 func TestCreatePlaylist(t *testing.T) {
+	shellOffMac(t)
 	names := make(chan string, 1)
 	a := editTestApp()
 	fake(a).create = func(name string) (*music.Playlist, error) {

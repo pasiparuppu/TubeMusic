@@ -29,6 +29,7 @@ func clickMenuItem(t *testing.T, tt *ui.Tester, name string) {
 // again, and its Next skips to the next song: its own items, not the
 // transport bar's.
 func TestMainMenuPlayPauseNext(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	a.pl.Cue([]music.Track{song("1", "一张相片"), song("2", "宝船")})
 	out := audio.NewPlayer(&silence{})
@@ -66,6 +67,7 @@ func TestMainMenuPlayPauseNext(t *testing.T) {
 // The main menu's Library opens its submenu as the pointer rests on it,
 // whose Import Folder asks for folders for the built-in source.
 func TestMainMenuImportsFolder(t *testing.T) {
+	shellOffMac(t)
 	asked := 0
 	real := pickFolders
 	pickFolders = func(*app, func([]string)) { asked++ }
@@ -96,6 +98,7 @@ func TestMainMenuImportsFolder(t *testing.T) {
 // The Library submenu's Update Cloud Library asks the source for the
 // listener's playlists anew, and Activity shows it done.
 func TestMainMenuUpdatesLibrary(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	ch := posts(a)
 	fake(a).playlists = func() ([]music.Playlist, error) {
@@ -156,6 +159,7 @@ func TestMainMenuFrames(t *testing.T) {
 
 // Ctrl+L, Go to Current Song's, opens the album of the song playing.
 func TestGoToCurrentSongShortcut(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	tr := song("1", "一张相片")
 	tr.Album = music.Album{ID: "8", Name: "迷跡波"}

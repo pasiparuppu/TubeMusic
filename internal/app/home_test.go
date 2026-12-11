@@ -298,6 +298,7 @@ func TestHomeWithoutSectionsFallsBack(t *testing.T) {
 // With nothing at all to show, Home says so rather than loading on: and a
 // source to sign in to offers that.
 func TestHomeEmptyState(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	without(a, "signIn")
 	tt := ui.NewTester(a.view, 1200, 800)

@@ -242,6 +242,7 @@ const searchFieldWidth = paneWidth - 18
 // A click anywhere on the sidebar's search field focuses it: only the text
 // in the middle took the click, not the icon, the padding or the edges.
 func TestSearchFieldClickFocuses(t *testing.T) {
+	shellOffMac(t)
 	for _, at := range []struct {
 		name   string
 		dx, dy float32 // from the field's center

@@ -133,6 +133,7 @@ func TestAnswerLandsInItsOwnLibrary(t *testing.T) {
 // A song playing from a source that isn't active likes with its own source, and
 // its heart answers from its own library.
 func TestHeartOfASongOfAnotherSource(t *testing.T) {
+	shellOffMac(t)
 	liked := make(chan string, 1)
 	a := newTestApp()
 	other, lib := addOther(a)
@@ -156,6 +157,7 @@ func TestHeartOfASongOfAnotherSource(t *testing.T) {
 // Each thing a source can't do is gone with its capability, where it shows
 // while it can.
 func TestHiddenWithoutCapability(t *testing.T) {
+	shellOffMac(t)
 	// The song's own heart, for a page that has no other.
 	playing := func(a *app) {
 		a.pl.Cue([]music.Track{song("7", "宝船")})
@@ -529,6 +531,7 @@ func TestErrSetupSaysWhy(t *testing.T) {
 // Sign In in the account flyout opens the dialog, whose Sign In calls the
 // source, and the account shows; Sign Out goes back.
 func TestSignInAndOut(t *testing.T) {
+	shellOffMac(t)
 	asked := make(chan struct{}, 1)
 	signedOut := make(chan struct{}, 1)
 	a := newTestApp()

@@ -15,6 +15,7 @@ import (
 // those they saved, without changing the page or the queue, and Enter on
 // it shows them again.
 func TestSidebarPlaylistCollapse(t *testing.T) {
+	shellOffMac(t)
 	a := editTestApp()
 	a.pl.Cue(a.playlists["10"].Tracks)
 	before := a.route
@@ -48,6 +49,7 @@ func TestSidebarPlaylistCollapse(t *testing.T) {
 // The Playlists section's + starts a new playlist with the section closed,
 // without opening it.
 func TestNewPlaylistInCollapsedSidebar(t *testing.T) {
+	shellOffMac(t)
 	a := editTestApp()
 	tt := ui.NewTester(a.view, 1400, 800)
 	tt.Frame()
@@ -70,6 +72,7 @@ func TestNewPlaylistInCollapsedSidebar(t *testing.T) {
 // On a wide window the hamburger folds the docked pane to its rail, which
 // lists no Library pages, and opens it again.
 func TestHamburgerFoldsDockedPane(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	tt := ui.NewTester(a.view, 1400, 800)
 	tt.Frame()
@@ -98,6 +101,7 @@ func TestHamburgerFoldsDockedPane(t *testing.T) {
 // On a narrow window the hamburger opens the pane over the content, and a
 // click on the content beside it, Escape, or a page opened in it closes it.
 func TestOverlayPaneCloses(t *testing.T) {
+	shellOffMac(t)
 	for _, how := range []string{"click outside", "escape", "navigate"} {
 		a := newTestApp()
 		tt := ui.NewTester(a.view, 1100, 800)
@@ -140,6 +144,7 @@ func TestOverlayPaneCloses(t *testing.T) {
 // The rail's search button opens the pane with the focus in its box, so
 // typing searches.
 func TestRailSearchFocusesBox(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	tt := ui.NewTester(a.view, 1100, 800)
 	tt.Frame()
@@ -157,6 +162,7 @@ func TestRailSearchFocusesBox(t *testing.T) {
 // The rail's Library drops its pages beside it, and one chosen opens and
 // puts the flyout away.
 func TestRailLibraryFlyout(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	tt := ui.NewTester(a.view, 1100, 800)
 	tt.Frame()
@@ -198,6 +204,7 @@ func TestPaneBackButton(t *testing.T) {
 // The main menu's Next skips to the next song, and its volume items, as
 // Ctrl with Up and Down, raise and lower the volume.
 func TestMainMenuControls(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	a.pl.Cue([]music.Track{song("1", "一张相片"), song("2", "宝船")})
 	a.volume = 0.5
@@ -235,6 +242,7 @@ func TestMainMenuControls(t *testing.T) {
 // gives the focus back to its button, which would take Space as a click
 // and open the menu again.
 func TestSpaceAfterFullScreenFromMenu(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	a.pl.Cue([]music.Track{song("7", "宝船", "DOUDOU")})
 	a.pl.SetLyrics(nil)
@@ -268,6 +276,7 @@ func TestSpaceAfterFullScreenFromMenu(t *testing.T) {
 // Library's More turns one of its items off, which the pane then leaves
 // out, and on again, and the choice outlasts the app.
 func TestLibraryMoreHidesItems(t *testing.T) {
+	shellOffMac(t)
 	if path, err := sidebarPath(); err == nil {
 		defer os.Remove(path)
 	}

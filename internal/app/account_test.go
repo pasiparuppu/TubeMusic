@@ -16,6 +16,7 @@ import (
 // the focus so the arrows walk its links, and Escape or a second click puts
 // it away.
 func TestAccountMenu(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	addFake(a, newFakeSource("other"))
 	a.account = &music.Account{ID: "1", Name: "小明"}
@@ -55,6 +56,7 @@ func TestAccountMenu(t *testing.T) {
 // The account flyout's last links switch to another source, and put the
 // flyout away.
 func TestAccountSwitchesSource(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	addFake(a, newFakeSource("other"))
 	tt := ui.NewTester(a.view, 1400, 800)
@@ -73,6 +75,7 @@ func TestAccountSwitchesSource(t *testing.T) {
 // source, and loads it anew each time, as what they follow changes on other
 // pages.
 func TestAccountMyPage(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	ch := posts(a)
 	a.account = &music.Account{ID: "1", Name: "小明", Page: "user:1"}

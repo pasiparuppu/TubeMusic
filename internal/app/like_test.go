@@ -19,6 +19,7 @@ import (
 // The player bar's heart likes the song at once and asks the source to, and
 // again unlikes it.
 func TestLikeFromPlayerBar(t *testing.T) {
+	shellOffMac(t)
 	calls := make(chan bool, 4)
 	a := newTestApp()
 	fake(a).like = func(id string, like bool) error { calls <- like; return nil }
@@ -56,6 +57,7 @@ func TestLikeFromPlayerBar(t *testing.T) {
 // The heart of an episode playing likes the episode, once the source was
 // asked, once, whether the listener likes it already.
 func TestLikeEpisode(t *testing.T) {
+	shellOffMac(t)
 	asked := make(chan []string, 4)
 	type call struct {
 		id   string
@@ -188,6 +190,7 @@ func TestLikeRefusedAfterSignOut(t *testing.T) {
 
 // A heart the source refuses goes back, and says so.
 func TestLikeGoesBack(t *testing.T) {
+	shellOffMac(t)
 	a := newTestApp()
 	ch := posts(a)
 	without(a, "isLiked")

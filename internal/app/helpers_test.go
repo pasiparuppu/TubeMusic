@@ -507,3 +507,12 @@ func giveCover(a *app, url string, img *image.RGBA) {
 	bd.backdrop = ui.NewBitmap(blurImage(img))
 	a.art.art[sized(url, 600)+"#backdrop"] = &bd
 }
+
+// shellOffMac skips a test of the shell of ui_shell.go, its pane, its menus
+// and its transport bar, on macOS, which keeps a shell of its own.
+func shellOffMac(t *testing.T) {
+	t.Helper()
+	if !layered {
+		t.Skip("the shell of ui_shell.go is off macOS")
+	}
+}
