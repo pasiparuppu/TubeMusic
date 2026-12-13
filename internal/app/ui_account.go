@@ -223,6 +223,11 @@ func (a *app) signInDialog(c *ui.Context, p palette) {
 				})
 			}
 		}, func() {
+			if link := d.prompt.Link; link != "" && waiting && d.err == "" {
+				if accentButton(c.Key("open-link"), nil, T("Open in Browser"), p, false).Grow(1).Clicked() {
+					openURL(link)
+				}
+			}
 			if !waiting && accentButton(c.Key("ok"), nil, T("Sign In"), p, false).Grow(1).Clicked() {
 				a.startSignIn()
 			}

@@ -407,6 +407,9 @@ var Qualities = []string{"standard", "high", "lossless"}
 type SignInPrompt struct {
 	// QR is what to show as a QR code, for signing in from a phone.
 	QR string `json:"qr,omitempty"`
+	// Link is a page to finish signing in at in the browser on this computer,
+	// which the dialog offers to open.
+	Link string `json:"link,omitempty"`
 	// Text says what to do, or how it's going.
 	Text string `json:"text,omitempty"`
 }

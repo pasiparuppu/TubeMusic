@@ -373,9 +373,11 @@ func (s *Source) SignIn() (*music.Account, error) {
 	}()
 
 	if show != nil {
+		// No QR: Spotify sends the browser back to this computer's loopback
+		// address, which a phone that scanned it can't reach.
 		show(music.SignInPrompt{
-			QR:   authorizeLink,
-			Text: "Sign in to Spotify in your browser to continue.",
+			Link: authorizeLink,
+			Text: "Sign in to Spotify in your browser to continue. If it didn't open, open it from here.",
 		})
 	}
 	if openURL != nil {

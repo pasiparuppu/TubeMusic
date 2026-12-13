@@ -883,7 +883,7 @@ func TestOAuthSignInRefreshAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignIn: %v", err)
 	}
-	if prompted.QR == "" || prompted.Text == "" {
+	if prompted.Link == "" || prompted.QR != "" || prompted.Text == "" {
 		t.Fatalf("expected OnSignInPrompt to be called, got %+v", prompted)
 	}
 	if acc.ID != "alice" || acc.Name != "Alice Display" || acc.ImageURL != "https://i.scdn.co/image/alice" || acc.Page != "profile:alice" {
