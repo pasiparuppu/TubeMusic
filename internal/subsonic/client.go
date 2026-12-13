@@ -105,11 +105,28 @@ func endpoint(server string, a auth, method string, args url.Values) string {
 
 // get makes a call and reads its answer.
 func get(hc *http.Client, server string, a auth, method string, args url.Values) (*response, error) {
+	return request(hc, server, a, method, args, false)
+}
+
+// request makes a call, its arguments in the URL or, posted, as a form, for
+// servers with the formPost extension: a long list of songs can outgrow what
+// a server or a proxy takes in a URL.
+func request(hc *http.Client, server string, a auth, method string, args url.Values, post bool) (*response, error) {
 	if args == nil {
 		args = url.Values{}
 	}
 	args.Set("f", "json")
-	resp, err := hc.Get(endpoint(server, a, method, args))
+	var resp *http.Response
+	var err error
+	if post {
+		form := a.values()
+		for k, vs := range args {
+			form[k] = vs
+		}
+		resp, err = hc.PostForm(server+"/rest/"+method, form)
+	} else {
+		resp, err = hc.Get(endpoint(server, a, method, args))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -147,8 +164,12 @@ func get(hc *http.Client, server string, a auth, method string, args url.Values)
 // Conversions to the app's music.
 
 // cover is the URL of a cover art, which carries the auth, as the app fetches
-// pictures by URL alone.
-func (s *Source) cover(art id) string {
+// pictures by URL alone. Without a cover art ID, servers mostly take the ID
+// of what it's of, the fallback.
+func (s *Source) cover(art, fallback id) string {
+	if art == "" {
+		art = fallback
+	}
 	if art == "" {
 		return ""
 	}
@@ -165,7 +186,7 @@ func (s *Source) track(x song) music.Track {
 		Source:   SourceID,
 		Name:     x.Title,
 		Artists:  artistsOf(x.Artists, x.Artist, x.ArtistID),
-		Album:    music.Album{ID: string(x.AlbumID), Name: x.Album, ImageURL: s.cover(x.CoverArt)},
+		Album:    music.Album{ID: string(x.AlbumID), Name: x.Album, ImageURL: s.cover(x.CoverArt, x.ID)},
 		Duration: int64(x.Duration * 1000),
 		Explicit: x.ExplicitStatus == "explicit",
 	}
@@ -188,7 +209,7 @@ func (s *Source) album(x album) music.Album {
 	al := music.Album{
 		ID:       string(x.ID),
 		Name:     x.Name,
-		ImageURL: s.cover(x.CoverArt),
+		ImageURL: s.cover(x.CoverArt, x.ID),
 		Artists:  artistsOf(x.Artists, x.Artist, x.ArtistID),
 		Released: x.ReleaseDate.String(),
 		Saved:    x.Starred != "",
@@ -213,7 +234,7 @@ func (s *Source) albums(xs []album) []music.Album {
 func (s *Source) artist(x artist) music.Artist {
 	ar := music.Artist{ID: string(x.ID), Name: x.Name, ImageURL: x.ArtistImageURL, Following: x.Starred != ""}
 	if ar.ImageURL == "" {
-		ar.ImageURL = s.cover(x.CoverArt)
+		ar.ImageURL = s.cover(x.CoverArt, x.ID)
 	}
 	return ar
 }
@@ -230,13 +251,17 @@ func (s *Source) playlist(x playlist, owner string) music.Playlist {
 	p := music.Playlist{
 		ID:          string(x.ID),
 		Name:        x.Name,
-		ImageURL:    s.cover(x.CoverArt),
+		ImageURL:    s.cover(x.CoverArt, ""),
 		Description: x.Comment,
 		Owner:       x.Owner,
 		TrackCount:  x.SongCount,
 		Mine:        x.Owner == "" || strings.EqualFold(x.Owner, owner),
 	}
-	p.Saved = !p.Mine
+	// A smart playlist is the server's to fill: the listener can't edit it.
+	if x.Readonly {
+		p.Mine, p.Fixed = false, p.Mine
+	}
+	p.Saved = !p.Mine && !p.Fixed
 	return p
 }
 

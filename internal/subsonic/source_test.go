@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,9 +40,11 @@ func newFake(t *testing.T) *fakeServer {
 }
 
 func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	r.ParseForm()
+	q := r.Form
 	method := strings.TrimPrefix(r.URL.Path, "/rest/")
 	q.Set("method", method)
+	q.Set("http", r.Method)
 	f.mu.Lock()
 	f.calls = append(f.calls, q)
 	f.mu.Unlock()
@@ -64,6 +67,9 @@ func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if body["status"] == "ok" {
 		m, _ := f.answers[method].(map[string]any)
+		if fn, ok := f.answers[method].(func(url.Values) map[string]any); ok {
+			m = fn(q)
+		}
 		for k, v := range m {
 			body[k] = v
 		}
@@ -85,14 +91,16 @@ func (f *fakeServer) last(t *testing.T, method string) url.Values {
 	return nil
 }
 
-func (f *fakeServer) answer(method string, v map[string]any) { f.answers[method] = v }
+func (f *fakeServer) answer(method string, v any) { f.answers[method] = v }
 
 func signInAnswers(f *fakeServer) {
 	f.answer("ping", map[string]any{})
 	f.answer("getUser", map[string]any{"user": map[string]any{"username": "ada"}})
-	f.answer("getOpenSubsonicExtensions", map[string]any{"openSubsonicExtensions": []any{
-		map[string]any{"name": "songLyrics", "versions": []int{1}},
-	}})
+	if f.answers["getOpenSubsonicExtensions"] == nil {
+		f.answer("getOpenSubsonicExtensions", map[string]any{"openSubsonicExtensions": []any{
+			map[string]any{"name": "songLyrics", "versions": []int{1}},
+		}})
+	}
 }
 
 // signedIn is a source of f, signed in as ada.
@@ -391,5 +399,180 @@ func TestStationNext(t *testing.T) {
 	got, _ = s.StationNext("song:s1")
 	if len(got) != 1 || got[0].ID != "r1" {
 		t.Errorf("%+v", got)
+	}
+}
+
+// Played says what's playing now; only Scrobble counts it.
+func TestScrobble(t *testing.T) {
+	f := newFake(t)
+	s := signedIn(t, f)
+	f.answer("scrobble", map[string]any{})
+	tr := music.Track{ID: "s1", Name: "Song"}
+	s.Played(tr)
+	if c := f.last(t, "scrobble"); c.Get("submission") != "false" || c.Get("id") != "s1" {
+		t.Errorf("played %v", c)
+	}
+	s.Scrobble(tr)
+	if c := f.last(t, "scrobble"); c.Get("submission") != "true" || c.Get("time") == "" {
+		t.Errorf("scrobbled %v", c)
+	}
+	if r, _ := s.Recent(); len(r) != 1 || r[0].ID != "s1" {
+		t.Errorf("recent %+v", r)
+	}
+}
+
+// A list of albums is read page by page to its end.
+func TestBrowseAlbumsPages(t *testing.T) {
+	f := newFake(t)
+	s := signedIn(t, f)
+	f.answer("getAlbumList2", func(q url.Values) map[string]any {
+		n := 0
+		switch q.Get("offset") {
+		case "0":
+			n = listPage
+		case strconv.Itoa(listPage):
+			n = 3
+		}
+		var albums []any
+		for i := range n {
+			albums = append(albums, map[string]any{"id": q.Get("offset") + "-" + strconv.Itoa(i), "name": "A"})
+		}
+		return map[string]any{"albumList2": map[string]any{"album": albums}}
+	})
+	b, err := s.Browse("albums:alphabeticalByName")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(b.Sections[0].Albums); n != listPage+3 {
+		t.Errorf("%d albums", n)
+	}
+	if c := f.last(t, "getAlbumList2"); c.Get("offset") != strconv.Itoa(listPage) || c.Get("type") != "alphabeticalByName" {
+		t.Errorf("last page %v", c)
+	}
+}
+
+// A server with formPost gets playlist writes as a form; a move checks the
+// playlist is as it was shown.
+func TestFormPostAndChangedPlaylist(t *testing.T) {
+	f := newFake(t)
+	f.answer("getOpenSubsonicExtensions", map[string]any{"openSubsonicExtensions": []any{
+		map[string]any{"name": "formPost", "versions": []int{1}},
+	}})
+	s := signedIn(t, f)
+	f.answer("getPlaylist", playlistOf("a", "b", "c"))
+	f.answer("createPlaylist", map[string]any{})
+	if _, err := s.Playlist("p1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MovePlaylistTrack("p1", 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	c := f.last(t, "createPlaylist")
+	if c.Get("http") != http.MethodPost || !slices.Equal(c["songId"], []string{"c", "a", "b"}) || c.Get("t") == "" {
+		t.Errorf("move %v", c)
+	}
+	if c := f.last(t, "getPlaylist"); c.Get("http") != http.MethodGet {
+		t.Errorf("a read was posted: %v", c)
+	}
+	// Someone else changed it meanwhile.
+	f.answer("getPlaylist", playlistOf("a", "b", "c", "d"))
+	if err := s.MovePlaylistTrack("p1", 0, 1); !errors.Is(err, errPlaylistChanged) {
+		t.Errorf("changed: %v", err)
+	}
+}
+
+// Only the main lyrics count, their times numbers of any kind.
+func TestLyricsKinds(t *testing.T) {
+	f := newFake(t)
+	s := signedIn(t, f)
+	f.answer("getLyricsBySongId", map[string]any{"lyricsList": map[string]any{"structuredLyrics": []any{
+		map[string]any{"kind": "translation", "synced": true, "line": []any{map[string]any{"start": 0, "value": "translated"}}},
+		map[string]any{"kind": "main", "synced": true, "offset": -0.5, "line": []any{map[string]any{"start": 1000.5, "value": "sung"}}},
+	}}})
+	l, err := s.Lyrics("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Lines) != 1 || l.Lines[0].Text != "sung" || l.Lines[0].Start != 1001 {
+		t.Errorf("%+v", l.Lines)
+	}
+}
+
+func TestReadonlyPlaylist(t *testing.T) {
+	f := newFake(t)
+	s := signedIn(t, f)
+	f.answer("getPlaylists", map[string]any{"playlists": map[string]any{"playlist": []any{
+		map[string]any{"id": "p1", "name": "Smart", "owner": "ada", "readonly": true},
+		map[string]any{"id": "p2", "name": "Mine", "owner": "ada"},
+	}}})
+	ps, err := s.Playlists()
+	if err != nil || len(ps) != 2 {
+		t.Fatalf("%+v %v", ps, err)
+	}
+	if p := ps[0]; p.Mine || !p.Fixed || p.Saved {
+		t.Errorf("smart %+v", p)
+	}
+	if p := ps[1]; !p.Mine || p.Fixed {
+		t.Errorf("mine %+v", p)
+	}
+}
+
+// Older servers give a list of one as the one.
+func TestLoneObjects(t *testing.T) {
+	var env envelope
+	data := `{"subsonic-response":{"status":"ok","searchResult3":{"song":{"id":5,"title":"Only","artists":{"id":"a","name":"Band"}}},
+		"playlists":{"playlist":{"id":"p","name":"P"}}}}`
+	if err := json.Unmarshal([]byte(data), &env); err != nil {
+		t.Fatal(err)
+	}
+	r := env.Response
+	if len(r.SearchResult3.Song) != 1 || r.SearchResult3.Song[0].ID != "5" || r.SearchResult3.Song[0].Artists[0].Name != "Band" {
+		t.Errorf("%+v", r.SearchResult3)
+	}
+	if len(r.Playlists.Playlist) != 1 {
+		t.Errorf("%+v", r.Playlists)
+	}
+}
+
+// Without a cover art ID, the picture is asked for by the album's own.
+func TestCoverFallback(t *testing.T) {
+	f := newFake(t)
+	s := signedIn(t, f)
+	al := s.album(album{ID: "al9", Name: "A"})
+	if u, _ := url.Parse(al.ImageURL); u.Query().Get("id") != "al9" {
+		t.Errorf("cover %s", al.ImageURL)
+	}
+}
+
+func (f *fakeServer) count(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if c.Get("method") == method {
+			n++
+		}
+	}
+	return n
+}
+
+// A new run reads the server's extensions again, once, however many calls
+// come at the same time.
+func TestSessionRefreshedOnce(t *testing.T) {
+	f := newFake(t)
+	s := signedIn(t, f)
+	f.answer("getPlaylists", map[string]any{})
+	before := f.count("getOpenSubsonicExtensions")
+	again, _ := New(s.dir, nil)
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() { again.Playlists() })
+	}
+	wg.Wait()
+	if n := f.count("getOpenSubsonicExtensions") - before; n != 1 {
+		t.Errorf("extensions read %d times", n)
+	}
+	if !again.has("songLyrics") {
+		t.Error("extensions not kept")
 	}
 }

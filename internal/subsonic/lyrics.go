@@ -44,10 +44,10 @@ func (s *Source) Lyrics(trackID string) (*music.Lyrics, error) {
 }
 
 // timedLyrics are the first synced lyrics of those the server has, moved by
-// their offset.
+// their offset. Translations and pronunciations are left out.
 func timedLyrics(all []structuredLyrics) *music.Lyrics {
 	for _, l := range all {
-		if !l.Synced {
+		if !l.Synced || l.Kind != "" && l.Kind != "main" {
 			continue
 		}
 		out := &music.Lyrics{}
@@ -55,7 +55,7 @@ func timedLyrics(all []structuredLyrics) *music.Lyrics {
 			if line.Start == nil {
 				continue
 			}
-			out.Lines = append(out.Lines, music.LyricLine{Start: max(*line.Start-l.Offset, 0), Text: line.Value})
+			out.Lines = append(out.Lines, music.LyricLine{Start: max(int64(*line.Start-l.Offset), 0), Text: line.Value})
 		}
 		if len(out.Lines) > 0 {
 			return out
