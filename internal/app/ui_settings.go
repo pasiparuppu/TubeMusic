@@ -26,11 +26,12 @@ import (
 // The pages of the settings, as a.settingsPage names them; "" is the main
 // page.
 const (
-	settingsMain     = ""
-	settingsGeneral  = "general"
-	settingsPlayback = "playback"
-	settingsFiles    = "files"
-	settingsAdvanced = "advanced"
+	settingsMain       = ""
+	settingsGeneral    = "general"
+	settingsAppearance = "appearance"
+	settingsPlayback   = "playback"
+	settingsFiles      = "files"
+	settingsAdvanced   = "advanced"
 )
 
 // openSettings shows the settings in the main window, as a page under the
@@ -365,20 +366,12 @@ func settingsSwitch(c *ui.Context, on *bool, disabled bool, p palette) ui.Elemen
 	return sw
 }
 
-// generalBlurb says what the General page holds: off macOS, where the
-// player bar shows too.
-func (a *app) generalBlurb() string {
-	if layered {
-		return T("Plugins, accounts and where the player shows")
-	}
-	return T("Plugins, accounts and sign-in")
-}
-
 // settingsPages are the pages under the main one, those that apply here,
 // in the design's order: General, Playback, Files and Advanced.
 func (a *app) settingsPages(c *ui.Context, p palette) []settingsSubPage {
 	pages := []settingsSubPage{
-		{settingsGeneral, T("General"), a.generalBlurb(), iconSettings, func() { a.generalPage(c, p) }},
+		{settingsGeneral, T("General"), T("Plugins, accounts and sign-in"), iconSettings, func() { a.generalPage(c, p) }},
+		{settingsAppearance, T("Appearance"), a.appearanceBlurb(), iconLaptop, func() { a.appearancePage(c, p) }},
 		{settingsPlayback, T("Playback"), T("Loudness and audio quality"), iconVolume, func() { a.playbackPage(c, p) }},
 	}
 	if a.local != nil && a.libOf(local.ID) != nil {
@@ -401,9 +394,6 @@ func (a *app) generalPage(c *ui.Context, p palette) {
 			}
 		}
 	})
-	if layered {
-		a.playerBarRow(c, p)
-	}
 	if runtime.GOOS == "darwin" {
 		s := &a.settings
 		settingsPivot(c, func() {
@@ -426,22 +416,48 @@ func (a *app) generalPage(c *ui.Context, p palette) {
 	}
 }
 
-// playerBarRow chooses where the player bar runs, off macOS: along the foot
+// appearanceBlurb says what the Appearance page holds: off macOS, where
+// the player bar shows too.
+func (a *app) appearanceBlurb() string {
+	if layered {
+		return T("Theme and where the player shows")
+	}
+	return T("Light, dark or as the system is")
+}
+
+// appearancePage is how the app looks: its theme, light, dark or as the
+// system is; and, off macOS, whether the player bar runs along the foot
 // of the content, as it does by default, or across its top.
-func (a *app) playerBarRow(c *ui.Context, p palette) {
+func (a *app) appearancePage(c *ui.Context, p palette) {
 	s := &a.settings
 	settingsPivot(c, func() {
-		settingsRow(c, p, T("Player Position"), T("Where the player bar shows in the window"), func() {
-			labels := []string{T("Bottom"), T("Top")}
+		settingsRow(c, p, T("Theme"), T("Light, dark or as the system is"), func() {
+			labels := make([]string, len(themes))
 			at := 0
-			if s.PlayerAtTop {
-				at = 1
+			for i, t := range themes {
+				labels[i] = t.label
+				if t.id == s.Appearance {
+					at = i
+				}
 			}
-			if i, ok := choice(c, "player-position", T("Player Position"), labels, at, p); ok {
-				s.PlayerAtTop = i == 1
+			if i, ok := choice(c, "theme", T("Theme"), labels, at, p); ok {
+				s.Appearance = themes[i].id
 				a.changed()
 			}
 		})
+		if layered {
+			settingsRow(c, p, T("Player Position"), T("Where the player bar shows in the window"), func() {
+				labels := []string{N("Bottom"), N("Top")}
+				at := 0
+				if s.PlayerAtTop {
+					at = 1
+				}
+				if i, ok := choice(c, "player-position", T("Player Position"), labels, at, p); ok {
+					s.PlayerAtTop = i == 1
+					a.changed()
+				}
+			})
+		}
 	})
 }
 

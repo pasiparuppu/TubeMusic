@@ -457,5 +457,8 @@ var zhCN = map[string]string{
 	"Where the player bar shows in the window":     "播放栏在窗口中显示的位置",
 	"Bottom":                                       "底部",
 	"Top":                                          "顶部",
-	"Plugins, accounts and where the player shows": "插件、账户和播放器位置",
+	"Theme and where the player shows":             "主题和播放器位置",
+	"Light, dark or as the system is":              "浅色、深色或跟随系统",
+	"Theme":                                        "主题",
+	"Use System Setting":                           "跟随系统",
 }

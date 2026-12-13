@@ -103,11 +103,13 @@ func loadSettings() settings {
 		}
 		s.path = path
 	}
-	// The settings have no choice of these, as the design's haven't:
-	// the app follows the system's language and appearance, whatever was
-	// chosen before.
-	d := defaultSettings()
-	s.Language, s.Appearance = d.Language, d.Appearance
+	// The settings have no choice of the language, as the design's
+	// haven't: the app follows the system's, whatever was chosen before.
+	// The appearance is chosen on the Appearance page.
+	s.Language = defaultSettings().Language
+	if !validAppearance(s.Appearance) {
+		s.Appearance = defaultSettings().Appearance
+	}
 	return s
 }
 
@@ -142,6 +144,24 @@ func (s settings) applyAppearance() {
 	if src != mygo.Theme.Source() {
 		mygo.Theme.SetSource(src)
 	}
+}
+
+// themes are the appearances the windows can take, as the Appearance
+// page offers them.
+var themes = []struct{ id, label string }{
+	{"system", N("Use System Setting")},
+	{"light", N("Light")},
+	{"dark", N("Dark")},
+}
+
+// validAppearance reports whether s is one of themes.
+func validAppearance(s string) bool {
+	for _, t := range themes {
+		if t.id == s {
+			return true
+		}
+	}
+	return false
 }
 
 // qualityLevels are what can be asked of sources, by what they sound like.

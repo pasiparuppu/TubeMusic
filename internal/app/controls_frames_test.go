@@ -144,7 +144,7 @@ func TestSettingsFrames(t *testing.T) {
 		a.updates = true
 		tt := ui.NewTester(a.settingsView, 780, 640)
 		tt.SetDark(ap.dark)
-		for _, page := range []string{settingsMain, settingsGeneral, settingsPlayback, settingsFiles, settingsAdvanced} {
+		for _, page := range []string{settingsMain, settingsGeneral, settingsAppearance, settingsPlayback, settingsFiles, settingsAdvanced} {
 			a.settingsPage = page
 			settled(tt)
 			name := page
