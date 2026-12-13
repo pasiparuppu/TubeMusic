@@ -176,7 +176,8 @@ type lyricsAnswer struct {
 }
 
 // Lyrics are those the server has of a track, from a file beside it, its
-// tags or a plugin of the server's: none from a server older than 10.9.
+// tags or a plugin of the server's (none from a server older than 10.9),
+// with who wrote the song, as the server credits it.
 func (s *Source) Lyrics(id string) (*music.Lyrics, error) {
 	c, err := s.conn()
 	if err != nil {
@@ -190,33 +191,64 @@ func (s *Source) Lyrics(id string) (*music.Lyrics, error) {
 	if err != nil {
 		return nil, err
 	}
-	return lyricsOf(ans), nil
+	l := lyricsOf(ans)
+	if l != nil {
+		if list, err := c.items(url.Values{"Ids": {id}, "Fields": {"People"}}); err == nil && len(list.Items) > 0 {
+			l.Writers = writers(list.Items[0].People)
+		}
+	}
+	return l, nil
+}
+
+// writers are the people credited with writing a song.
+func writers(people []person) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range people {
+		switch p.Type {
+		case "Composer", "Lyricist", "Writer":
+			if p.Name != "" && !seen[p.Name] {
+				seen[p.Name] = true
+				out = append(out, p.Name)
+			}
+		}
+	}
+	return out
 }
 
 // lyricsOf makes the server's lyrics the app's: timed lines, with their
-// words where the file times them, or plain text.
+// words where the file times them, if every line is timed; plain text
+// otherwise.
 func lyricsOf(ans lyricsAnswer) *music.Lyrics {
 	if len(ans.Lyrics) == 0 {
 		return nil
 	}
-	ms := func(ticks int64) int64 { return max(0, (ticks+ans.Metadata.Offset)/ticksPerMs) }
-	if ans.Lyrics[0].Start == nil {
+	// The file's offset moves the words sooner, as LRC's does.
+	ms := func(ticks int64) int64 { return max(0, (ticks-ans.Metadata.Offset)/ticksPerMs) }
+	synced := true
+	for _, l := range ans.Lyrics {
+		synced = synced && l.Start != nil
+	}
+	if !synced {
 		var text []string
 		for _, l := range ans.Lyrics {
-			text = append(text, l.Text)
+			text = append(text, strings.TrimSpace(l.Text))
 		}
 		return &music.Lyrics{LRC: strings.Join(text, "\n")}
 	}
-	out := &music.Lyrics{}
-	for _, l := range ans.Lyrics {
-		if l.Start == nil {
-			continue
+	out := &music.Lyrics{Lines: make([]music.LyricLine, len(ans.Lyrics))}
+	for i, l := range ans.Lyrics {
+		out.Lines[i] = music.LyricLine{Start: ms(*l.Start), Text: strings.TrimSpace(l.Text)}
+		if i > 0 {
+			out.Lines[i-1].End = out.Lines[i].Start
 		}
-		line := music.LyricLine{Start: ms(*l.Start), Text: l.Text}
+	}
+	for i, l := range ans.Lyrics {
+		line := &out.Lines[i]
 		units := utf16.Encode([]rune(l.Text))
 		for _, cue := range l.Cues {
-			from, to := cue.Position, cue.EndPosition
-			if from < 0 || to > len(units) || from >= to {
+			from, to := cue.Position, min(cue.EndPosition, len(units))
+			if from < 0 || from >= to {
 				continue
 			}
 			w := music.LyricWord{Start: ms(cue.Start), Text: string(utf16.Decode(units[from:to]))}
@@ -225,20 +257,21 @@ func lyricsOf(ans lyricsAnswer) *music.Lyrics {
 			}
 			line.Words = append(line.Words, w)
 		}
-		// A word without an end ends where the next starts.
-		for i := range line.Words {
-			if line.Words[i].End == 0 && i+1 < len(line.Words) {
-				line.Words[i].End = line.Words[i+1].Start
+		// A word without an end ends where the next starts, the last where
+		// the line does, or as it starts if nothing follows.
+		for j := range line.Words {
+			w := &line.Words[j]
+			if w.End != 0 {
+				continue
 			}
-		}
-		if n := len(line.Words); n > 0 && line.Words[n-1].End == 0 {
-			line.Words = nil
-		}
-		out.Lines = append(out.Lines, line)
-	}
-	for i := range out.Lines {
-		if i+1 < len(out.Lines) {
-			out.Lines[i].End = out.Lines[i+1].Start
+			switch {
+			case j+1 < len(line.Words):
+				w.End = line.Words[j+1].Start
+			case line.End > w.Start:
+				w.End = line.End
+			default:
+				w.End = w.Start
+			}
 		}
 	}
 	return out

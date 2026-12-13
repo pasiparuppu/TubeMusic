@@ -142,53 +142,134 @@ func (s *Source) Artist(id string) (*music.ArtistPage, error) {
 
 // The pages of the sidebar: the whole library, a page at a time, by name.
 const (
-	pageAlbums  = "albums"
-	pageArtists = "artists"
+	pageAlbums          = "albums"
+	pageArtists         = "artists"
+	pageSongs           = "songs"
+	pageFavoriteArtists = "favoriteArtists"
+	pageGenres          = "genres"
+	// pageGenre is a genre's page, before its ID.
+	pageGenre = "genre"
 )
 
-// Browse opens "albums" or "artists", or a page further of either, as
-// "albums:200".
+// songOrder is the order of the library's songs.
+const songOrder = "AlbumArtist,Album,ParentIndexNumber,IndexNumber,SortName"
+
+// Browse opens a page of the sidebar, a page further of one, as
+// "albums:200", or a genre's, as "genre:<id>".
 func (s *Source) Browse(name string) (*music.Browse, error) {
 	what, at, _ := strings.Cut(name, ":")
 	offset, _ := strconv.Atoi(at)
-	if what != pageAlbums && what != pageArtists {
+	switch what {
+	case pageAlbums, pageArtists, pageSongs, pageFavoriteArtists, pageGenres, pageGenre:
+	default:
 		return nil, music.ErrUnsupported
 	}
 	c, err := s.conn()
 	if err != nil {
 		return nil, err
 	}
+	switch what {
+	case pageGenres:
+		return c.genres()
+	case pageGenre:
+		return c.genre(at)
+	}
 	var sec music.Section
 	var list *itemList
-	if what == pageAlbums {
+	var title string
+	switch what {
+	case pageAlbums:
+		title = "Albums"
 		list, err = c.items(page(sorted(kind("MusicAlbum"), "SortName", "Ascending"), offset, browsePage))
 		if err == nil {
 			sec.Albums = c.albums(list.Items)
 		}
-	} else {
-		list = &itemList{}
-		err = c.do("GET", "/Artists/AlbumArtists", page(sorted(c.user(), "SortName", "Ascending"), offset, browsePage), nil, list)
+	case pageSongs:
+		title = "Songs"
+		list, err = c.items(page(sorted(kind("Audio"), songOrder, "Ascending"), offset, browsePage))
 		if err == nil {
+			sec.Tracks = c.tracks(list.Items)
+		}
+	default:
+		title, path, q := "Artists", "/Artists/AlbumArtists", page(sorted(c.user(), "SortName", "Ascending"), offset, browsePage)
+		if what == pageFavoriteArtists {
+			title, path = "Favorite Artists", "/Artists"
+			q.Set("IsFavorite", "true")
+		}
+		list = &itemList{}
+		if err = c.do("GET", path, q, nil, list); err == nil {
 			for _, it := range list.Items {
 				sec.Artists = append(sec.Artists, c.artist(it))
 			}
+		}
+		if err == nil {
+			return c.paged(title, what, sec, list, offset), nil
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
+	return c.paged(title, what, sec, list, offset), nil
+}
+
+// paged is a page of a list, which links to the next if there's more.
+func (c *conn) paged(title, what string, sec music.Section, list *itemList, offset int) *music.Browse {
 	if next := offset + len(list.Items); len(list.Items) > 0 && next < list.TotalRecordCount {
 		sec.MorePage = what + ":" + strconv.Itoa(next)
 	}
-	title := "Albums"
-	if what == pageArtists {
-		title = "Artists"
-	}
-	return &music.Browse{Title: title, Sections: []music.Section{sec}}, nil
+	return &music.Browse{Title: title, Sections: []music.Section{sec}}
 }
 
-// Home is what was added and played lately, what's played most, and a few
-// albums by chance.
+// genres links to the page of each genre that has songs.
+func (c *conn) genres() (*music.Browse, error) {
+	q := sorted(c.user(), "SortName", "Ascending")
+	q.Set("Fields", "ItemCounts")
+	var list struct {
+		Items []struct {
+			item
+			SongCount *int
+		}
+	}
+	if err := c.do("GET", "/MusicGenres", q, nil, &list); err != nil {
+		return nil, err
+	}
+	var sec music.Section
+	for _, g := range list.Items {
+		// Genres read for artists online hold nothing to play.
+		if g.SongCount != nil && *g.SongCount == 0 {
+			continue
+		}
+		sec.Links = append(sec.Links, music.Link{Title: g.Name, ImageURL: c.image(g.ID, g.ImageTags["Primary"]), Page: pageGenre + ":" + g.ID})
+	}
+	return &music.Browse{Title: "Genres", Sections: []music.Section{sec}}, nil
+}
+
+// genre is a genre's albums, most played first, and some of its songs.
+func (c *conn) genre(id string) (*music.Browse, error) {
+	if id == "" {
+		return nil, music.ErrUnsupported
+	}
+	b := &music.Browse{}
+	if it, err := c.item(id); err == nil {
+		b.Title = it.Name
+	}
+	q := page(sorted(kind("MusicAlbum"), "PlayCount,ProductionYear,SortName", "Descending"), 0, listPage)
+	q.Set("GenreIds", id)
+	albums, err := c.items(q)
+	if err != nil {
+		return nil, err
+	}
+	q = page(sorted(kind("Audio"), "Random", "Ascending"), 0, homeShelf)
+	q.Set("GenreIds", id)
+	if songs, err := c.items(q); err == nil && len(songs.Items) > 0 {
+		b.Sections = append(b.Sections, music.Section{Title: "Songs", Tracks: c.tracks(songs.Items)})
+	}
+	b.Sections = append(b.Sections, music.Section{Title: "Albums", Albums: c.albums(albums.Items)})
+	return b, nil
+}
+
+// Home is what was added and played lately, what's played most, favorite
+// albums, a few albums by chance, and the listener's playlists.
 func (s *Source) Home() (*music.Browse, error) {
 	c, err := s.conn()
 	if err != nil {
@@ -196,7 +277,7 @@ func (s *Source) Home() (*music.Browse, error) {
 	}
 	b := &music.Browse{}
 	var first error
-	add := func(title string, q url.Values, albums bool) {
+	add := func(title string, q url.Values, what string) {
 		list, err := c.items(q)
 		if err != nil {
 			if first == nil {
@@ -205,21 +286,32 @@ func (s *Source) Home() (*music.Browse, error) {
 			return
 		}
 		sec := music.Section{Title: title}
-		if albums {
+		switch what {
+		case "albums":
 			sec.Albums = c.albums(list.Items)
-		} else {
+		case "playlists":
+			for _, it := range list.Items {
+				sec.Playlists = append(sec.Playlists, c.playlist(it))
+			}
+		default:
 			sec.Tracks = c.tracks(list.Items)
 		}
-		if len(sec.Albums)+len(sec.Tracks) > 0 {
+		if len(sec.Albums)+len(sec.Tracks)+len(sec.Playlists) > 0 {
 			b.Sections = append(b.Sections, sec)
 		}
 	}
-	add("Recently Added", page(sorted(kind("MusicAlbum"), "DateCreated", "Descending"), 0, homeShelf), true)
-	add("Recently Played", recentQuery(homeShelf), false)
+	add("Recently Added", page(sorted(kind("MusicAlbum"), "DateCreated", "Descending"), 0, homeShelf), "albums")
+	add("Recently Played", recentQuery(homeShelf), "tracks")
 	played := page(sorted(kind("Audio"), "PlayCount", "Descending"), 0, homeShelf)
 	played.Set("Filters", "IsPlayed")
-	add("Most Played", played, false)
-	add("Random Albums", page(sorted(kind("MusicAlbum"), "Random", "Ascending"), 0, homeShelf), true)
+	add("Most Played", played, "tracks")
+	favorites := page(sorted(kind("MusicAlbum"), "Random", "Ascending"), 0, homeShelf)
+	favorites.Set("Filters", "IsFavorite")
+	add("Favorite Albums", favorites, "albums")
+	add("Random Albums", page(sorted(kind("MusicAlbum"), "Random", "Ascending"), 0, homeShelf), "albums")
+	playlists := page(sorted(kind("Playlist"), "SortName", "Ascending"), 0, homeShelf)
+	playlists.Set("MediaTypes", "Audio")
+	add("Playlists", playlists, "playlists")
 	if len(b.Sections) == 0 && first != nil {
 		return nil, first
 	}
@@ -245,8 +337,19 @@ func (s *Source) Recent() ([]music.Track, error) {
 	return c.tracks(list.Items), nil
 }
 
-// Played tells the server the track was played, for its Recent and counts.
+// Played tells the server the track started, which its dashboard shows as
+// playing now. It counts nothing: Scrobble does, once it was heard.
 func (s *Source) Played(t music.Track) {
+	c, err := s.conn()
+	if err != nil {
+		return
+	}
+	c.do("POST", "/Sessions/Playing", nil, map[string]any{"ItemId": t.ID, "PositionTicks": 0, "IsPaused": false, "CanSeek": true, "PlayMethod": "DirectPlay"}, nil)
+}
+
+// Scrobble marks the track played, once it was heard enough, which counts
+// it and puts it in Recent.
+func (s *Source) Scrobble(t music.Track) {
 	c, err := s.conn()
 	if err != nil {
 		return
@@ -342,6 +445,8 @@ type radio struct {
 	seed string
 }
 
+// Stations are the mixes of the songs played last and of favorite artists.
+// Any item's mix, of an album, an artist or a playlist, plays as "mix:<id>".
 func (s *Source) Stations() ([]music.Station, error) {
 	recent, err := s.Recent()
 	if err != nil {
@@ -349,11 +454,23 @@ func (s *Source) Stations() ([]music.Station, error) {
 	}
 	var out []music.Station
 	for _, t := range recent {
-		if len(out) == 12 {
+		if len(out) == 8 {
 			break
 		}
 		if st, ok := s.SongStation(t); ok {
 			out = append(out, st)
+		}
+	}
+	c, err := s.conn()
+	if err != nil {
+		return out, nil
+	}
+	q := page(sorted(c.user(), "Random", "Ascending"), 0, 4)
+	q.Set("IsFavorite", "true")
+	var artists itemList
+	if c.do("GET", "/Artists", q, nil, &artists) == nil {
+		for _, it := range artists.Items {
+			out = append(out, music.Station{ID: mixPrefix + it.ID, Name: it.Name + " Mix", ImageURL: c.image(it.ID, it.ImageTags["Primary"])})
 		}
 	}
 	return out, nil

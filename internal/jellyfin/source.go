@@ -40,8 +40,12 @@ type Source struct {
 	dir  string
 	http *http.Client
 
+	openURL func(string) error
+
 	mu sync.Mutex
 	st state
+	// prompt shows the Quick Connect code while the listener approves it.
+	prompt func(music.SignInPrompt)
 	// radios are the instant mixes playing, by station.
 	radios map[string]*radio
 }
@@ -59,9 +63,9 @@ type state struct {
 }
 
 // New returns the source, keeping its settings and session in dir. openURL
-// isn't used yet: signing in takes a password.
+// opens the server's Quick Connect page, for a sign-in without a password.
 func New(dir string, openURL func(string) error) (*Source, error) {
-	s := &Source{dir: dir, http: &http.Client{Timeout: 30 * time.Second}, radios: map[string]*radio{}}
+	s := &Source{dir: dir, http: &http.Client{Timeout: 30 * time.Second}, openURL: openURL, radios: map[string]*radio{}}
 	if data, err := os.ReadFile(s.statePath()); err == nil {
 		json.Unmarshal(data, &s.st)
 	}
@@ -109,6 +113,9 @@ func (s *Source) Info() music.Info {
 			{Builtin: "home"},
 			{Title: "Albums", Page: pageAlbums, Icon: "album"},
 			{Title: "Artists", Page: pageArtists, Icon: "artist"},
+			{Title: "Songs", Page: pageSongs, Icon: "note"},
+			{Title: "Genres", Page: pageGenres, Icon: "star"},
+			{Title: "Favorite Artists", Page: pageFavoriteArtists, Icon: "heart"},
 			{Builtin: "liked"},
 			{Builtin: "savedAlbums"},
 			{Builtin: "stations"},
@@ -182,24 +189,37 @@ func normalize(raw string) string {
 
 // Accounts
 
+// OnSignInPrompt says what to do with the Quick Connect code the listener
+// approves.
+func (s *Source) OnSignInPrompt(show func(music.SignInPrompt)) {
+	s.mu.Lock()
+	s.prompt = show
+	s.mu.Unlock()
+}
+
+// SignIn signs in with the username and password, or by Quick Connect when
+// both are left empty: the listener approves a code from a Jellyfin app
+// they're signed in to.
 func (s *Source) SignIn() (*music.Account, error) {
 	s.mu.Lock()
 	server, username, password, deviceID := normalize(s.st.Server), s.st.Username, s.st.Password, s.st.DeviceID
 	s.mu.Unlock()
-	if err := needSetup(server, username); err != nil {
-		return nil, err
+	if server == "" {
+		return nil, needSetup(server, username)
 	}
 	if _, err := url.Parse(server); err != nil {
 		return nil, music.Fail(music.ErrSetup, "The server address isn't valid")
 	}
 	c := &conn{src: s, server: server, deviceID: deviceID}
-	var ans struct {
-		AccessToken string
-		User        struct{ ID, Name string } `json:"User"`
-	}
-	err := c.do("POST", "/Users/AuthenticateByName", nil, map[string]string{"Username": username, "Pw": password}, &ans)
-	if errors.Is(err, music.ErrSignIn) {
-		return nil, music.Fail(music.ErrSignIn, "The server didn't take the username and password")
+	var ans authAnswer
+	var err error
+	if username == "" && password == "" {
+		ans, err = s.quickConnect(c)
+	} else if err = needSetup(server, username); err == nil {
+		err = c.do("POST", "/Users/AuthenticateByName", nil, map[string]string{"Username": username, "Pw": password}, &ans)
+		if errors.Is(err, music.ErrSignIn) || errors.Is(err, statusError(http.StatusForbidden)) {
+			err = music.Fail(music.ErrSignIn, "The server didn't take the username and password")
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -221,6 +241,65 @@ func (s *Source) SignIn() (*music.Account, error) {
 	return s.Account()
 }
 
+// authAnswer is the server's answer to a sign-in.
+type authAnswer struct {
+	AccessToken string
+	User        struct{ ID, Name string }
+}
+
+// How often Quick Connect asks whether the code was approved, and for how
+// long.
+var (
+	quickPoll     = 3 * time.Second
+	quickPatience = 5 * time.Minute
+)
+
+// quickConnect signs in by a code the listener approves in a Jellyfin app
+// they're signed in to, at the server's Quick Connect page, which it opens.
+func (s *Source) quickConnect(c *conn) (authAnswer, error) {
+	var ans authAnswer
+	var enabled bool
+	if err := c.do("GET", "/QuickConnect/Enabled", nil, nil, &enabled); err != nil || !enabled {
+		return ans, music.Fail(music.ErrSetup, "Fill in your username and password: Quick Connect is off on this server")
+	}
+	var started struct{ Secret, Code string }
+	err := c.do("POST", "/QuickConnect/Initiate", nil, nil, &started)
+	if errors.Is(err, errNotFound) || errors.Is(err, statusError(http.StatusMethodNotAllowed)) {
+		// Servers before 10.9 start it with a GET.
+		err = c.do("GET", "/QuickConnect/Initiate", nil, nil, &started)
+	}
+	if err != nil {
+		return ans, err
+	}
+	if started.Secret == "" || started.Code == "" {
+		return ans, errors.New("the server gave no Quick Connect code")
+	}
+	s.mu.Lock()
+	show := s.prompt
+	s.mu.Unlock()
+	if show != nil {
+		show(music.SignInPrompt{Text: "Enter the code " + started.Code + " under Quick Connect in a Jellyfin app you're signed in to."})
+	}
+	if s.openURL != nil {
+		s.openURL(c.server + "/web/#/quickconnect")
+	}
+	for deadline := time.Now().Add(quickPatience); ; {
+		if time.Now().After(deadline) {
+			return ans, music.Fail(music.ErrSignIn, "The Quick Connect code wasn't approved in time")
+		}
+		time.Sleep(quickPoll)
+		var state struct{ Authenticated bool }
+		if err := c.do("GET", "/QuickConnect/Connect", url.Values{"secret": {started.Secret}}, nil, &state); err != nil {
+			return ans, err
+		}
+		if state.Authenticated {
+			break
+		}
+	}
+	err = c.do("POST", "/Users/AuthenticateWithQuickConnect", nil, map[string]string{"Secret": started.Secret}, &ans)
+	return ans, err
+}
+
 // needSetup says which setting is missing for a sign-in.
 func needSetup(server, username string) error {
 	if server == "" {
@@ -232,15 +311,16 @@ func needSetup(server, username string) error {
 	return nil
 }
 
+// SignOut forgets the session, ending it on the server as far as it can be
+// reached.
 func (s *Source) SignOut() error {
-	c, err := s.conn()
-	if err == nil {
-		// Ends the session on the server too, as far as it can be reached.
-		c.do("POST", "/Sessions/Logout", nil, nil, nil)
-	}
 	s.mu.Lock()
+	c := &conn{src: s, server: normalize(s.st.Server), deviceID: s.st.DeviceID, token: s.st.Token, userID: s.st.UserID}
 	s.st.Token, s.st.UserID, s.st.UserName, s.st.Password = "", "", "", ""
 	s.mu.Unlock()
+	if c.token != "" && c.server != "" {
+		c.do("POST", "/Sessions/Logout", nil, nil, nil)
+	}
 	return s.save()
 }
 
@@ -284,11 +364,16 @@ func (s *Source) conn() (*conn, error) {
 	s.mu.Unlock()
 	server := normalize(st.Server)
 	if st.Token == "" {
-		if err := needSetup(server, st.Username); err != nil {
-			return nil, err
+		if server == "" {
+			return nil, needSetup(server, st.Username)
 		}
+		// Without a password, the listener signs in themselves, by
+		// password or by Quick Connect.
 		if st.Password == "" {
 			return nil, music.ErrSignIn
+		}
+		if err := needSetup(server, st.Username); err != nil {
+			return nil, err
 		}
 		if _, err := s.SignIn(); err != nil {
 			return nil, err
@@ -317,4 +402,6 @@ var (
 	_ music.Source    = (*Source)(nil)
 	_ music.Recorder  = (*Source)(nil)
 	_ music.SongRadio = (*Source)(nil)
+	_ music.Prompter  = (*Source)(nil)
+	_ music.Scrobbler = (*Source)(nil)
 )

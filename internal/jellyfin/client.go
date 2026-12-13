@@ -29,6 +29,12 @@ type conn struct {
 // answers in place of another.
 var errNotFound = errors.New("not found on the server")
 
+// statusError is an HTTP status the server answered with, which errors.Is
+// tells apart.
+type statusError int
+
+func (e statusError) Error() string { return http.StatusText(int(e)) }
+
 // header is the Authorization header Jellyfin reads the client and its token
 // from. The server decodes each value, so each is escaped.
 func (c *conn) header() string {
@@ -87,7 +93,7 @@ func (c *conn) do(method, path string, query url.Values, body, out any) error {
 	case res.StatusCode == http.StatusNotFound:
 		return errNotFound
 	case res.StatusCode/100 != 2:
-		return fmt.Errorf("the Jellyfin server answered %s", res.Status)
+		return fmt.Errorf("the Jellyfin server answered %s: %w", res.Status, statusError(res.StatusCode))
 	}
 	if out == nil {
 		return nil
@@ -162,6 +168,8 @@ type item struct {
 	AlbumID              string `json:"AlbumId"`
 	AlbumArtists         []nameID
 	ArtistItems          []nameID
+	Artists              []string
+	People               []person
 	RunTimeTicks         int64
 	ProductionYear       int
 	PremiereDate         string
@@ -179,6 +187,12 @@ type item struct {
 type nameID struct {
 	Name string
 	ID   string `json:"Id"`
+}
+
+// person is someone credited on an item, such as its composer.
+type person struct {
+	Name string
+	Type string
 }
 
 type mediaSource struct {
@@ -219,10 +233,25 @@ func (c *conn) artists(list []nameID) []music.Artist {
 	return out
 }
 
+// trackArtists are those of a track the server matched to an artist, or the
+// names it has of them if it matched none.
+func (c *conn) trackArtists(it item) []music.Artist {
+	if out := c.artists(it.ArtistItems); len(out) > 0 {
+		return out
+	}
+	var out []music.Artist
+	for _, name := range it.Artists {
+		if name != "" {
+			out = append(out, music.Artist{Name: name})
+		}
+	}
+	return out
+}
+
 func (c *conn) track(it item) music.Track {
 	t := music.Track{
 		ID: it.ID, Source: SourceID, Name: it.Name,
-		Artists:  c.artists(it.ArtistItems),
+		Artists:  c.trackArtists(it),
 		Duration: it.RunTimeTicks / ticksPerMs,
 		URL:      c.page(it.ID),
 		Album:    music.Album{ID: it.AlbumID, Name: it.Album, Artists: c.artists(it.AlbumArtists)},
@@ -257,13 +286,24 @@ func (c *conn) album(it item) music.Album {
 		ImageURL: c.image(it.ID, it.ImageTags["Primary"]),
 		URL:      c.page(it.ID), Saved: it.favorite(),
 	}
-	switch {
-	case len(it.PremiereDate) >= 10:
-		a.Released = it.PremiereDate[:10]
-	case it.ProductionYear > 0:
-		a.Released = strconv.Itoa(it.ProductionYear)
-	}
+	a.Released = released(it)
 	return a
+}
+
+// released is when an album came out, as far as the server knows: a day of
+// the first of January is taken for a year alone, which is what a tag of
+// only the year becomes.
+func released(it item) string {
+	if len(it.PremiereDate) >= 10 && !strings.HasSuffix(it.PremiereDate[:10], "-01-01") {
+		return it.PremiereDate[:10]
+	}
+	if it.ProductionYear > 0 {
+		return strconv.Itoa(it.ProductionYear)
+	}
+	if len(it.PremiereDate) >= 4 {
+		return it.PremiereDate[:4]
+	}
+	return ""
 }
 
 func (c *conn) albums(list []item) []music.Album {
@@ -281,9 +321,9 @@ func (c *conn) artist(it item) music.Artist {
 	}
 }
 
+// playlist is a playlist as the list has it, taken for the listener's own
+// until rights says whose it is.
 func (c *conn) playlist(it item) music.Playlist {
-	// Jellyfin lists the playlists the user may open, which are mostly
-	// their own; it doesn't say whose they are without asking of each.
 	return music.Playlist{
 		ID: it.ID, Name: it.Name, ImageURL: c.image(it.ID, it.ImageTags["Primary"]),
 		Description: it.Overview, TrackCount: it.ChildCount, Mine: true,

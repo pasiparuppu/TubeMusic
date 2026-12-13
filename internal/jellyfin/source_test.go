@@ -9,9 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"bitchord/internal/music"
 )
@@ -139,8 +142,13 @@ func TestMissingSettings(t *testing.T) {
 		t.Errorf("no server: %v", err)
 	}
 	s.SetSetting(keyServer, "jf.local:8096")
+	s.SetSetting(keyPassword, "pw")
 	if _, err := s.SignIn(); !errors.Is(err, music.ErrSetup) {
 		t.Errorf("no username: %v", err)
+	}
+	s.SetSetting(keyPassword, "")
+	if _, err := s.Liked(0); !errors.Is(err, music.ErrSignIn) {
+		t.Errorf("nothing filled in but the server: %v", err)
 	}
 	s.SetSetting(keyUsername, "ann")
 	if _, err := s.Liked(0); !errors.Is(err, music.ErrSignIn) {
@@ -377,5 +385,165 @@ func TestStationNext(t *testing.T) {
 	next, err := s.StationNext(st.ID)
 	if err != nil || len(next) != 1 || next[0].ID != "t4" {
 		t.Errorf("next = %+v, %v", next, err)
+	}
+}
+
+func TestLyricsOffsetsEndsAndPlainText(t *testing.T) {
+	var ans lyricsAnswer
+	json.Unmarshal([]byte(`{"Metadata":{"Offset":5000000},"Lyrics":[
+		{"Text":" one two ","Start":20000000,"Cues":[
+			{"Position":1,"EndPosition":4,"Start":20000000},
+			{"Position":5,"EndPosition":8,"Start":25000000}]},
+		{"Text":"last","Start":40000000,"Cues":[{"Position":0,"EndPosition":4,"Start":40000000}]}]}`), &ans)
+	l := lyricsOf(ans)
+	// The offset, of half a second, brings every time sooner.
+	if len(l.Lines) != 2 || l.Lines[0].Start != 1500 || l.Lines[0].End != 3500 || l.Lines[0].Text != "one two" {
+		t.Fatalf("lines = %+v", l.Lines)
+	}
+	w := l.Lines[0].Words
+	if len(w) != 2 || w[0].Text != "one" || w[0].End != 2000 || w[1].Text != "two" || w[1].End != 3500 {
+		t.Errorf("words = %+v", w)
+	}
+	if w := l.Lines[1].Words; len(w) != 1 || w[0].End != w[0].Start {
+		t.Errorf("last words = %+v", w)
+	}
+	// A line without a time makes them all plain.
+	ans.Lyrics[1].Start = nil
+	if l := lyricsOf(ans); len(l.Lines) != 0 || l.LRC != "one two\nlast" {
+		t.Errorf("plain = %+v", l)
+	}
+}
+
+func TestPlaylistRights(t *testing.T) {
+	f := newFake(t, map[string]any{
+		"GET /Items": map[string]any{"Items": []map[string]any{
+			{"Id": "own", "Name": "Mine", "Type": "Playlist"},
+			{"Id": "shared", "Name": "Shared", "Type": "Playlist"},
+			{"Id": "open", "Name": "Open", "Type": "Playlist"},
+		}},
+		"GET /Playlists/own":             map[string]any{"OpenAccess": false},
+		"GET /Playlists/own/Users/u1":    map[string]any{"CanEdit": true},
+		"GET /Playlists/shared":          map[string]any{"Shares": []map[string]any{{"UserId": "u1", "CanEdit": true}}},
+		"GET /Playlists/shared/Users/u1": map[string]any{"CanEdit": true},
+		"GET /Playlists/open":            map[string]any{"OpenAccess": true},
+		"GET /Playlists/open/Users/u1":   http.StatusForbidden,
+	})
+	s := signedIn(t, f)
+	list, err := s.Playlists()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, p := range list {
+		got[p.ID] = strconv.FormatBool(p.Mine) + "," + strconv.FormatBool(p.Saved) + "," + p.Owner
+	}
+	want := map[string]string{"own": "true,false,ann", "shared": "true,false,", "open": "false,true,"}
+	for id, w := range want {
+		if got[id] != w {
+			t.Errorf("%s = %s, want %s", id, got[id], w)
+		}
+	}
+	if q := f.requests()[0].query; !strings.Contains(q, "MediaTypes=Audio") || !strings.Contains(q, "IncludeItemTypes=Playlist") {
+		t.Errorf("listed with %s", q)
+	}
+}
+
+func TestPlaylistRightsOnAnOlderServer(t *testing.T) {
+	f := newFake(t, map[string]any{"GET /Items": map[string]any{"Items": []map[string]any{{"Id": "p", "Type": "Playlist"}}}})
+	list, err := signedIn(t, f).Playlists()
+	if err != nil || len(list) != 1 || !list[0].Mine {
+		t.Errorf("list = %+v, %v", list, err)
+	}
+}
+
+func TestSignInForbidden(t *testing.T) {
+	f := newFake(t, map[string]any{"POST /Users/AuthenticateByName": http.StatusForbidden})
+	s, _ := New(t.TempDir(), nil)
+	s.SetSetting(keyServer, f.URL)
+	s.SetSetting(keyUsername, "ann")
+	s.SetSetting(keyPassword, "pw")
+	if _, err := s.SignIn(); !errors.Is(err, music.ErrSignIn) || music.Reason(err) != "The server didn't take the username and password" {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestQuickConnect(t *testing.T) {
+	was := quickPoll
+	quickPoll = time.Millisecond
+	t.Cleanup(func() { quickPoll = was })
+	var polls atomic.Int32
+	f := newFake(t, map[string]any{
+		"GET /QuickConnect/Enabled":   true,
+		"POST /QuickConnect/Initiate": map[string]any{"Secret": "sec", "Code": "123456"},
+		"GET /QuickConnect/Connect": func(r *http.Request) any {
+			return map[string]any{"Authenticated": polls.Add(1) >= 2 && r.URL.Query().Get("secret") == "sec"}
+		},
+		"POST /Users/AuthenticateWithQuickConnect": map[string]any{"AccessToken": "qt", "User": map[string]any{"Id": "u9", "Name": "Bo"}},
+		"GET /Users/Me": map[string]any{"Id": "u9", "Name": "Bo"},
+	})
+	var opened string
+	s, _ := New(t.TempDir(), func(u string) error { opened = u; return nil })
+	var shown music.SignInPrompt
+	s.OnSignInPrompt(func(p music.SignInPrompt) { shown = p })
+	s.SetSetting(keyServer, f.URL)
+	acc, err := s.SignIn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acc.ID != "u9" || s.st.Token != "qt" {
+		t.Errorf("account = %+v, token %q", acc, s.st.Token)
+	}
+	if !strings.Contains(shown.Text, "123456") || opened != f.URL+"/web/#/quickconnect" {
+		t.Errorf("shown %q, opened %q", shown.Text, opened)
+	}
+	for _, r := range f.requests() {
+		if r.path == "/Users/AuthenticateWithQuickConnect" && r.body != `{"Secret":"sec"}` {
+			t.Errorf("authenticated with %s", r.body)
+		}
+	}
+}
+
+func TestQuickConnectOff(t *testing.T) {
+	f := newFake(t, map[string]any{"GET /QuickConnect/Enabled": false})
+	s, _ := New(t.TempDir(), nil)
+	s.SetSetting(keyServer, f.URL)
+	if _, err := s.SignIn(); !errors.Is(err, music.ErrSetup) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestPlayedAndScrobble(t *testing.T) {
+	f := newFake(t, map[string]any{
+		"POST /Sessions/Playing":   http.StatusNoContent,
+		"POST /UserPlayedItems/t1": map[string]any{},
+	})
+	s := signedIn(t, f)
+	s.Played(music.Track{ID: "t1"})
+	if r := f.requests(); len(r) != 1 || r[0].path != "/Sessions/Playing" || !strings.Contains(r[0].body, `"ItemId":"t1"`) {
+		t.Fatalf("played sent %+v", r)
+	}
+	s.Scrobble(music.Track{ID: "t1"})
+	if r := f.requests(); len(r) != 2 || r[1].method != "POST" || r[1].path != "/UserPlayedItems/t1" {
+		t.Errorf("scrobble sent %+v", r)
+	}
+}
+
+func TestTrackArtistsAndDates(t *testing.T) {
+	c := &conn{server: "http://jf"}
+	tr := c.track(item{ID: "t", Artists: []string{"Solo"}, AlbumArtists: []nameID{{Name: "Various Artists"}}})
+	if tr.ArtistNames() != "Solo" {
+		t.Errorf("artists = %s", tr.ArtistNames())
+	}
+	for _, d := range []struct {
+		it   item
+		want string
+	}{
+		{item{PremiereDate: "2001-01-01T00:00:00Z", ProductionYear: 2001}, "2001"},
+		{item{PremiereDate: "2001-05-04T00:00:00Z", ProductionYear: 2001}, "2001-05-04"},
+		{item{ProductionYear: 1999}, "1999"},
+	} {
+		if got := released(d.it); got != d.want {
+			t.Errorf("released(%+v) = %s", d.it, got)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"bitchord/internal/music"
 )
@@ -14,15 +15,57 @@ func (s *Source) Playlists() ([]music.Playlist, error) {
 	if err != nil {
 		return nil, err
 	}
-	list, err := c.items(sorted(kind("Playlist"), "SortName", "Ascending"))
+	q := sorted(kind("Playlist"), "SortName", "Ascending")
+	q.Set("MediaTypes", "Audio")
+	list, err := c.items(q)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]music.Playlist, 0, len(list.Items))
-	for _, it := range list.Items {
-		out = append(out, c.playlist(it))
+	out := make([]music.Playlist, len(list.Items))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, rightsAtOnce)
+	for i, it := range list.Items {
+		out[i] = c.playlist(it)
+		wg.Add(1)
+		go func(p *music.Playlist) {
+			defer wg.Done()
+			slots <- struct{}{}
+			c.rights(p)
+			<-slots
+		}(&out[i])
 	}
+	wg.Wait()
 	return out, nil
+}
+
+// rightsAtOnce is how many playlists' rights are asked for at once.
+const rightsAtOnce = 8
+
+// rights says whose the playlist is: the listener's own, or shared with
+// them to edit, which they may change, or someone else's, open to all,
+// which they may only play. A server older than 10.9, which knows no
+// sharing, answers neither, and lists only the listener's own.
+func (c *conn) rights(p *music.Playlist) {
+	id := url.PathEscape(p.ID)
+	var info struct {
+		Shares []struct{ UserID string }
+	}
+	infoErr := c.do("GET", "/Playlists/"+id, nil, nil, &info)
+	var perm struct{ CanEdit bool }
+	permErr := c.do("GET", "/Playlists/"+id+"/Users/"+url.PathEscape(c.userID), nil, nil, &perm)
+	if errors.Is(infoErr, errNotFound) && errors.Is(permErr, errNotFound) {
+		return
+	}
+	shared := false
+	for _, sh := range info.Shares {
+		shared = shared || strings.EqualFold(sh.UserID, c.userID)
+	}
+	editable := permErr == nil && perm.CanEdit
+	p.Mine = editable
+	p.Saved = !editable
+	if !editable || shared {
+		p.Owner = ""
+	}
 }
 
 func (s *Source) Playlist(id string) (*music.Playlist, error) {
@@ -39,6 +82,7 @@ func (s *Source) Playlist(id string) (*music.Playlist, error) {
 		return nil, err
 	}
 	p := c.playlist(*it)
+	c.rights(&p)
 	p.Tracks = c.tracks(entries)
 	p.TrackCount = len(p.Tracks)
 	return &p, nil
