@@ -88,7 +88,7 @@ func New(dir string, openURL func(string) error) (*Source, error) {
 	s := &Source{
 		dir: dir, openURL: openURL, http: defaultHTTP(),
 		tv: "https://plex.tv", auth: "https://app.plex.tv/auth",
-		pollEvery: 2 * time.Second, pollFor: 5 * time.Minute, probeFor: 5 * time.Second,
+		pollEvery: 2 * time.Second, pollFor: 15 * time.Minute, probeFor: 5 * time.Second,
 		radios: map[string]map[string]bool{}, nearestGone: map[string]bool{},
 	}
 	if data, err := os.ReadFile(s.statePath()); err == nil {
@@ -153,9 +153,11 @@ func (s *Source) Info() music.Info {
 			{Builtin: "home"},
 			{Title: "Artists", Page: "artists", Icon: "artist"},
 			{Title: "Albums", Page: "albums", Icon: "album"},
+			{Title: "Genres", Page: "genres", Icon: "note"},
 			{Builtin: "stations"},
 			{Builtin: "liked"},
 			{Builtin: "savedAlbums"},
+			{Title: "Liked Artists", Page: "likedArtists", Icon: "heart"},
 		},
 	}
 }
@@ -318,6 +320,7 @@ func (s *Source) RemoteUse(string) error                   { return music.ErrUns
 var (
 	_ music.Source    = (*Source)(nil)
 	_ music.Recorder  = (*Source)(nil)
+	_ music.Scrobbler = (*Source)(nil)
 	_ music.Prompter  = (*Source)(nil)
 	_ music.SongRadio = (*Source)(nil)
 )

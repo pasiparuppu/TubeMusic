@@ -30,6 +30,8 @@ type directory struct {
 	Key   string `json:"key"`
 	Title string `json:"title"`
 	Type  string `json:"type"`
+	// FastKey is the listing a filter's entry opens, such as a genre's.
+	FastKey string `json:"fastKey"`
 }
 
 // hub is a shelf the server makes up, such as "More in Rock".
@@ -92,8 +94,14 @@ type stream struct {
 	StreamType int    `json:"streamType"` // 2 audio, 4 lyrics
 	Codec      string `json:"codec"`
 	Format     string `json:"format"`
-	Gain       num    `json:"gain"`
-	Peak       num    `json:"peak"`
+	// ReplayGain in dB and linear peaks, of the track and of its album, from
+	// the file's tags.
+	Gain      *num `json:"gain"`
+	Peak      *num `json:"peak"`
+	AlbumGain *num `json:"albumGain"`
+	AlbumPeak *num `json:"albumPeak"`
+	// Loudness is what the server measured itself, in LUFS.
+	Loudness *num `json:"loudness"`
 }
 
 const (

@@ -37,7 +37,7 @@ func (s *Source) Stream(id, quality string) (*music.Stream, error) {
 	var gain, peak float64
 	for _, st := range p.Stream {
 		if st.StreamType == audioStream {
-			gain, peak = float64(st.Gain), float64(st.Peak)
+			gain, peak = loudness(st)
 			break
 		}
 	}
@@ -80,6 +80,30 @@ func (s *Source) Stream(id, quality string) (*music.Stream, error) {
 		URL:  c.Base + "/music/:/transcode/universal/start.mp3?" + q.Encode(),
 		Type: "mp3", Quality: level, BitRate: kbps, Gain: gain, Peak: peak, Headers: headers,
 	}, nil
+}
+
+// replayGainLUFS is how loud ReplayGain brings music, which a measured
+// loudness is made a gain towards.
+const replayGainLUFS = -18
+
+// loudness is the gain and peak of an audio stream: the track's ReplayGain,
+// or else its album's, or else what the server measured, in LUFS.
+func loudness(st stream) (gain, peak float64) {
+	val := func(n *num) float64 {
+		if n == nil {
+			return 0
+		}
+		return float64(*n)
+	}
+	switch {
+	case st.Gain != nil:
+		return val(st.Gain), val(st.Peak)
+	case st.AlbumGain != nil:
+		return val(st.AlbumGain), val(st.AlbumPeak)
+	case st.Loudness != nil:
+		return replayGainLUFS - val(st.Loudness), val(st.Peak)
+	}
+	return 0, 0
 }
 
 // playable is the type the player knows a file by, or "" for one it can't

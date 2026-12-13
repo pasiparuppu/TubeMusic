@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"bitchord/internal/music"
@@ -54,9 +55,13 @@ func (c *conn) track(it item) music.Track {
 		ID: it.RatingKey, Source: SourceID, Name: it.Title, Duration: it.Duration,
 		Album: music.Album{ID: it.ParentRatingKey, Name: it.ParentTitle, ImageURL: c.image(first(it.ParentThumb, it.Thumb, it.GrandparentThumb))},
 	}
-	name := first(it.OriginalTitle, it.GrandparentTitle)
-	if name != "" {
-		t.Artists = []music.Artist{{ID: it.GrandparentRatingKey, Name: name}}
+	// A track credited apart from its album, as on a compilation, names its
+	// artist by name alone: Plex keeps no key for them.
+	switch {
+	case it.OriginalTitle != "" && it.OriginalTitle != it.GrandparentTitle:
+		t.Artists = []music.Artist{{Name: it.OriginalTitle}}
+	case it.GrandparentTitle != "":
+		t.Artists = []music.Artist{{ID: it.GrandparentRatingKey, Name: it.GrandparentTitle}}
 	}
 	if it.GrandparentTitle != "" {
 		t.Album.Artists = []music.Artist{{ID: it.GrandparentRatingKey, Name: it.GrandparentTitle}}
@@ -285,13 +290,33 @@ func (s *Source) recent(n int) ([]music.Track, error) {
 	return c.tracks(played), nil
 }
 
-// Played tells the server the track was played, for its Recent and its
-// counts.
+// Played tells the server the track started, which shows it playing on the
+// server's dashboard. It doesn't count as a play: Scrobble does.
 func (s *Source) Played(t music.Track) {
-	if t.ID == "" {
-		return
+	if t.ID != "" {
+		go s.timeline(t)
 	}
-	go s.pms(http.MethodGet, "/:/scrobble", url.Values{"key": {t.ID}, "identifier": {library}}, nil)
+}
+
+// Scrobble counts a play of the track heard enough, for the server's Recent
+// and its counts.
+func (s *Source) Scrobble(t music.Track) {
+	if t.ID != "" {
+		go s.scrobble(t)
+	}
+}
+
+func (s *Source) timeline(t music.Track) error {
+	_, err := s.pms(http.MethodGet, "/:/timeline", url.Values{
+		"ratingKey": {t.ID}, "key": {"/library/metadata/" + t.ID}, "identifier": {library},
+		"state": {"playing"}, "time": {"0"}, "duration": {strconv.FormatInt(t.Duration, 10)},
+	}, nil)
+	return err
+}
+
+func (s *Source) scrobble(t music.Track) error {
+	_, err := s.pms(http.MethodGet, "/:/scrobble", url.Values{"key": {t.ID}, "identifier": {library}}, nil)
+	return err
 }
 
 func (s *Source) Home() (*music.Browse, error) {
@@ -325,22 +350,80 @@ func (s *Source) Home() (*music.Browse, error) {
 	return b, nil
 }
 
-// Browse opens the sidebar's Artists or Albums, or the rest of a shelf of
-// Home: "hub:<key>".
+// The most a whole listing reads, and how many a request asks for.
+const (
+	listCap  = 20000
+	listPage = 500
+)
+
+// listAll asks the music library for all its items of a kind, a page at a
+// time, up to listCap.
+func (s *Source) listAll(kind string, q url.Values, raw string) (*conn, []item, error) {
+	c, err := s.server()
+	if err != nil {
+		return nil, nil, err
+	}
+	path := c.sectionPath("/all")
+	if raw != "" {
+		path += "?" + raw
+	}
+	var all []item
+	for len(all) < listCap {
+		page := url.Values{"type": {kind}}
+		for k, v := range q {
+			page[k] = v
+		}
+		var env envelope
+		if c, err = s.pms(http.MethodGet, path, paged(page, len(all), listPage), &env); err != nil {
+			return nil, nil, err
+		}
+		got := env.MediaContainer.Metadata
+		all = append(all, got...)
+		total := env.MediaContainer.TotalSize
+		if len(got) < listPage || total > 0 && len(all) >= total {
+			break
+		}
+	}
+	if len(all) > listCap {
+		all = all[:listCap]
+	}
+	return c, all, nil
+}
+
+// Browse opens a page of the sidebar: Artists, Albums, Genres or Liked
+// Artists; a genre's albums, "genre:<key>:<name>"; or the rest of a shelf of
+// Home, "hub:<key>".
 func (s *Source) Browse(page string) (*music.Browse, error) {
+	byTitle := url.Values{"sort": {"titleSort"}}
 	switch page {
 	case "artists":
-		c, items, err := s.listing(typeArtist, paged(url.Values{"sort": {"titleSort"}}, 0, 500), "")
+		c, items, err := s.listAll(typeArtist, byTitle, "")
 		if err != nil {
 			return nil, err
 		}
 		return &music.Browse{Title: "Artists", Sections: []music.Section{{Artists: c.artists(items)}}}, nil
 	case "albums":
-		c, items, err := s.listing(typeAlbum, paged(url.Values{"sort": {"titleSort"}}, 0, 500), "")
+		c, items, err := s.listAll(typeAlbum, byTitle, "")
 		if err != nil {
 			return nil, err
 		}
 		return &music.Browse{Title: "Albums", Sections: []music.Section{{Albums: c.albums(items)}}}, nil
+	case "likedArtists":
+		c, items, err := s.listAll(typeArtist, url.Values{"sort": {"lastRatedAt:desc"}}, likedFilter)
+		if err != nil {
+			return nil, err
+		}
+		return &music.Browse{Title: "Liked Artists", Sections: []music.Section{{Artists: c.artists(items)}}}, nil
+	case "genres":
+		return s.genres()
+	}
+	if rest, ok := strings.CutPrefix(page, "genre:"); ok {
+		key, name, _ := strings.Cut(rest, ":")
+		c, items, err := s.listAll(typeAlbum, url.Values{"genre": {key}, "sort": {"titleSort"}}, "")
+		if err != nil {
+			return nil, err
+		}
+		return &music.Browse{Title: name, Sections: []music.Section{{Albums: c.albums(items)}}}, nil
 	}
 	key, ok := strings.CutPrefix(page, "hub:")
 	if !ok || !strings.HasPrefix(key, "/") || strings.HasPrefix(key, "//") {
@@ -356,6 +439,45 @@ func (s *Source) Browse(page string) (*music.Browse, error) {
 		items = append(items, h.Metadata...)
 	}
 	return &music.Browse{Title: env.MediaContainer.Title1, Sections: []music.Section{c.section("", items)}}, nil
+}
+
+// genres lists the library's genres of albums, each a link to its albums.
+func (s *Source) genres() (*music.Browse, error) {
+	c, err := s.server()
+	if err != nil {
+		return nil, err
+	}
+	var env envelope
+	if _, err := s.pms(http.MethodGet, c.sectionPath("/genre"), url.Values{"type": {typeAlbum}}, &env); err != nil {
+		return nil, err
+	}
+	sec := music.Section{}
+	for _, d := range env.MediaContainer.Directory {
+		key := genreID(d)
+		if key == "" || d.Title == "" {
+			continue
+		}
+		sec.Links = append(sec.Links, music.Link{Title: d.Title, Page: "genre:" + key + ":" + d.Title})
+	}
+	return &music.Browse{Title: "Genres", Sections: []music.Section{sec}}, nil
+}
+
+// genreID is what a filter names a genre by: its key, or the genre of the
+// listing its key or fastKey opens, as some servers give.
+func genreID(d directory) string {
+	for _, k := range []string{d.Key, d.FastKey} {
+		if !strings.Contains(k, "?") {
+			if k != "" && !strings.Contains(k, "/") {
+				return k
+			}
+			continue
+		}
+		_, q, _ := strings.Cut(k, "?")
+		if v, err := url.ParseQuery(q); err == nil && v.Get("genre") != "" {
+			return v.Get("genre")
+		}
+	}
+	return ""
 }
 
 // Likes are ratings: a like is five stars.

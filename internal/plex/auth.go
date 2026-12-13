@@ -97,8 +97,9 @@ func (s *Source) resources(token string) ([]resource, error) {
 }
 
 // rank orders a server's connections: on this network before across the
-// internet, the relay last, and secure before plain. A plain one is tried
-// only on this network, since the request carries the token.
+// internet, and the relay always last; within those, secure before plain and
+// IPv4 before IPv6. A plain one is tried only on this network, since the
+// request carries the token.
 func rank(c connection) (int, bool) {
 	secure := strings.HasPrefix(c.URI, "https://")
 	if !secure && (!c.Local || c.Relay) {
@@ -107,15 +108,15 @@ func rank(c connection) (int, bool) {
 	r := 0
 	switch {
 	case c.Relay:
-		r = 4
+		r = 20
 	case !c.Local:
-		r = 2
+		r = 10
 	}
 	if !secure {
-		r++
+		r += 2
 	}
 	if c.IPv6 {
-		r += 6
+		r++
 	}
 	return r, true
 }

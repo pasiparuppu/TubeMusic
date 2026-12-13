@@ -1,6 +1,7 @@
 package plex
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -108,6 +110,18 @@ func newFake(t *testing.T) *fake {
 			mc(w, `"Directory":[{"key":"2","type":"movie","title":"Films"},{"key":"1","type":"artist","title":"Music"}]`)
 		case p == "/library/sections/1/search" && q.Get("type") == "10":
 			mc(w, `"Metadata":[`+track("100", "flac", "flac", "")+`]`)
+		case p == "/library/sections/1/all" && (q.Get("type") == "8" || q.Get("type") == "9"):
+			// A library of 1203, paged as asked.
+			start, _ := strconv.Atoi(q.Get("X-Plex-Container-Start"))
+			size, _ := strconv.Atoi(q.Get("X-Plex-Container-Size"))
+			var rows []string
+			for i := start; i < min(start+size, 1203); i++ {
+				rows = append(rows, fmt.Sprintf(`{"ratingKey":"%d","type":"artist","title":"A%d"}`, i, i))
+			}
+			mc(w, fmt.Sprintf(`"totalSize":1203,"Metadata":[%s]`, strings.Join(rows, ",")))
+		case p == "/library/sections/1/genre":
+			mc(w, `"Directory":[{"key":"77","title":"Rock","fastKey":"/library/sections/1/all?type=9&genre=77"},`+
+				`{"key":"/library/sections/1/all?genre=78","title":"Jazz"}]`)
 		case p == "/library/sections/1/all":
 			mc(w, `"Metadata":[`+track("100", "flac", "flac", "")+`]`)
 		case p == "/library/metadata/100":
@@ -118,7 +132,7 @@ func newFake(t *testing.T) *fake {
 			mc(w, `"Metadata":[`+track("100", "flac", "flac", "")+`,`+track("101", "ogg", "opus", "")+`]`)
 		case p == "/library/streams/7":
 			io.WriteString(w, "\xef\xbb\xbf[00:01.00]Hello\n[00:02.00]World\n")
-		case p == "/:/rate":
+		case p == "/:/rate" || p == "/:/timeline" || p == "/:/scrobble":
 			w.WriteHeader(200)
 		case p == "/playlists" && r.Method == http.MethodPost:
 			mc(w, `"Metadata":[{"ratingKey":"55","type":"playlist","title":"`+q.Get("title")+`","leafCount":1}]`)
@@ -413,5 +427,141 @@ func TestManualAddress(t *testing.T) {
 	}
 	if s.st.Conn.Found || s.st.Conn.Base != f.srv.URL {
 		t.Errorf("conn %+v", s.st.Conn)
+	}
+}
+
+func TestWholeListings(t *testing.T) {
+	s, f := signedIn(t)
+	b, err := s.Browse("artists")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Sections[0].Artists; len(got) != 1203 || got[1202].ID != "1202" {
+		t.Fatalf("artists: %d", len(got))
+	}
+	f.mu.Lock()
+	pages := 0
+	for _, a := range f.asked {
+		if strings.HasPrefix(a, "GET /library/sections/1/all?") && strings.Contains(a, "type=8") {
+			pages++
+		}
+	}
+	f.mu.Unlock()
+	if pages != 3 {
+		t.Errorf("asked %d pages", pages)
+	}
+
+	g, err := s.Browse("genres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := g.Sections[0].Links
+	if len(links) != 2 || links[0].Page != "genre:77:Rock" || links[1].Page != "genre:78:Jazz" {
+		t.Fatalf("genres %+v", links)
+	}
+	rock, err := s.Browse(links[0].Page)
+	if err != nil || rock.Title != "Rock" || len(rock.Sections[0].Albums) != 1203 {
+		t.Fatalf("rock %v %v", rock, err)
+	}
+	if a := f.saw("GET /library/sections/1/all?X-Plex-Container-Size=500&X-Plex-Container-Start=0&genre=77"); a == "" {
+		t.Error("genre not asked by its key")
+	}
+	if _, err := s.Browse("likedArtists"); err != nil {
+		t.Fatal(err)
+	}
+	if a := f.saw("GET /library/sections/1/all?userRating>>=7"); !strings.Contains(a, "type=8") {
+		t.Errorf("liked artists %q", a)
+	}
+}
+
+func TestTrackArtist(t *testing.T) {
+	c := &conn{Base: "http://s"}
+	tr := c.track(item{RatingKey: "1", Title: "T", GrandparentRatingKey: "30", GrandparentTitle: "Various Artists", OriginalTitle: "Singer feat. Other"})
+	if len(tr.Artists) != 1 || tr.Artists[0].ID != "" || tr.Artists[0].Name != "Singer feat. Other" {
+		t.Errorf("credited apart %+v", tr.Artists)
+	}
+	if tr.Album.Artists[0].ID != "30" {
+		t.Errorf("album artist %+v", tr.Album.Artists)
+	}
+	tr = c.track(item{RatingKey: "1", GrandparentRatingKey: "30", GrandparentTitle: "Band", OriginalTitle: "Band"})
+	if tr.Artists[0].ID != "30" || tr.Artists[0].Name != "Band" {
+		t.Errorf("same artist %+v", tr.Artists)
+	}
+}
+
+func TestRank(t *testing.T) {
+	order := []connection{
+		{URI: "https://a", Local: true},
+		{URI: "https://b", Local: true, IPv6: true},
+		{URI: "http://c", Local: true},
+		{URI: "https://d"},
+		{URI: "https://e", IPv6: true},
+		{URI: "https://f", Relay: true},
+	}
+	last := -1
+	for _, c := range order {
+		r, ok := rank(c)
+		if !ok || r <= last {
+			t.Errorf("%s ranks %d after %d", c.URI, r, last)
+		}
+		last = r
+	}
+	for _, c := range []connection{{URI: "http://remote"}, {URI: "http://relay", Local: true, Relay: true}} {
+		if _, ok := rank(c); ok {
+			t.Errorf("%s would carry the token in the clear", c.URI)
+		}
+	}
+}
+
+func TestLoudness(t *testing.T) {
+	n := func(v float64) *num { x := num(v); return &x }
+	for _, c := range []struct {
+		st         stream
+		gain, peak float64
+	}{
+		{stream{Gain: n(-6), Peak: n(0.9), AlbumGain: n(-4), Loudness: n(-8)}, -6, 0.9},
+		{stream{AlbumGain: n(-4), AlbumPeak: n(0.8), Loudness: n(-8)}, -4, 0.8},
+		{stream{Loudness: n(-8), Peak: n(0.7)}, -10, 0.7},
+		{stream{}, 0, 0},
+	} {
+		if g, p := loudness(c.st); g != c.gain || p != c.peak {
+			t.Errorf("%+v: %v %v", c.st, g, p)
+		}
+	}
+	var st stream
+	if err := json.Unmarshal([]byte(`{"streamType":2,"loudness":"-9.5","albumPeak":"0.5"}`), &st); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := loudness(st); g != -8.5 {
+		t.Errorf("read from JSON: %v", g)
+	}
+}
+
+func TestPlayedAndScrobble(t *testing.T) {
+	s, f := signedIn(t)
+	wait := func(prefix string) string {
+		for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if a := f.saw(prefix); a != "" {
+				return a
+			}
+		}
+		return ""
+	}
+	tr := music.Track{ID: "100", Duration: 180000}
+	// A track starting shows as playing, and isn't counted yet.
+	s.Played(tr)
+	a := wait("GET /:/timeline")
+	for _, want := range []string{"ratingKey=100", "key=%2Flibrary%2Fmetadata%2F100", "state=playing", "time=0", "duration=180000", "identifier=com.plexapp.plugins.library"} {
+		if !strings.Contains(a, want) {
+			t.Errorf("timeline %q lacks %s", a, want)
+		}
+	}
+	if f.saw("GET /:/scrobble") != "" {
+		t.Error("a start counted as a play")
+	}
+	// Heard enough, it counts.
+	s.Scrobble(tr)
+	if a := wait("GET /:/scrobble"); !strings.Contains(a, "key=100") || !strings.Contains(a, "identifier=com.plexapp.plugins.library") {
+		t.Errorf("scrobble %q", a)
 	}
 }
