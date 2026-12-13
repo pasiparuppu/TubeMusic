@@ -1940,7 +1940,7 @@ func TestLikedSavedAlbumsIsLikedAndBrowseGenre(t *testing.T) {
 	}
 
 	liked, err := s.Liked(0)
-	if err != nil || len(liked.Tracks) != 1 || liked.Tracks[0].ID != tID {
+	if err != nil || len(liked.Tracks) != 1 || liked.Tracks[0].ID != tID || liked.Tracks[0].Source != SourceID {
 		t.Fatalf("Liked = %+v, %v", liked, err)
 	}
 	savedAlbs, err := s.SavedAlbums(0)

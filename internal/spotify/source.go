@@ -1118,14 +1118,23 @@ func (s *Source) SavedAlbums(offset int) (*music.AlbumList, error) {
 // Recent returns the tracks recently played through TubeMusic.
 func (s *Source) Recent() ([]music.Track, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]music.Track(nil), s.recent...), nil
+	out := append([]music.Track(nil), s.recent...)
+	s.mu.Unlock()
+	for i := range out {
+		if out[i].Source == "" {
+			out[i].Source = SourceID
+		}
+	}
+	return out, nil
 }
 
 // Played records a track play in the local recent list (implements music.Recorder).
 func (s *Source) Played(t music.Track) {
 	if t.ID == "" {
 		return
+	}
+	if t.Source == "" {
+		t.Source = SourceID
 	}
 	s.mu.Lock()
 	out := make([]music.Track, 0, min(len(s.recent)+1, 50))

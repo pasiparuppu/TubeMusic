@@ -220,14 +220,23 @@ func (s *Source) Recent() ([]music.Track, error) {
 		}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]music.Track(nil), s.recent...), nil
+	out := append([]music.Track(nil), s.recent...)
+	s.mu.Unlock()
+	for i := range out {
+		if out[i].Source == "" {
+			out[i].Source = SourceID
+		}
+	}
+	return out, nil
 }
 
 // Played records track in local recently-played history.
 func (s *Source) Played(track music.Track) {
 	if track.ID == "" {
 		return
+	}
+	if track.Source == "" {
+		track.Source = SourceID
 	}
 	s.mu.Lock()
 	next := make([]music.Track, 0, min(len(s.recent)+1, maxRecent))

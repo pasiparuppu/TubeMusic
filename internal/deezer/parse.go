@@ -396,6 +396,7 @@ func parseTrack(m rawObj) (music.Track, bool) {
 
 	return music.Track{
 		ID:      id,
+		Source:  SourceID,
 		Name:    name,
 		Artists: artists,
 		Album: music.Album{

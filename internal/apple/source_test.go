@@ -496,3 +496,14 @@ func TestSignInRefusesInactiveSubscription(t *testing.T) {
 		t.Fatalf("SignIn(unsubscribed) err = %v, want ErrSignIn", err)
 	}
 }
+
+func TestTrackSetsSourceID(t *testing.T) {
+	tr, ok := toTrack(&wireResource{
+		ID:         "101",
+		Type:       "songs",
+		Attributes: wireAttributes{Name: "Track", PlayParams: &wirePlayParams{ID: "101"}},
+	}, "us")
+	if !ok || tr.Source != SourceID {
+		t.Fatalf("toTrack = (%+v, %v), want Source=%q", tr, ok, SourceID)
+	}
+}

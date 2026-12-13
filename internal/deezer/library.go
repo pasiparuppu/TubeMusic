@@ -488,6 +488,11 @@ func (s *Source) Recent() ([]music.Track, error) {
 	s.mu.Lock()
 	local := append([]music.Track(nil), s.recent...)
 	s.mu.Unlock()
+	for i := range local {
+		if local[i].Source == "" {
+			local[i].Source = SourceID
+		}
+	}
 
 	if s.c.hasARL() {
 		if rows, _, err := s.profileTab("history"); err == nil && len(rows) > 0 {
@@ -515,6 +520,9 @@ func (s *Source) Recent() ([]music.Track, error) {
 func (s *Source) Played(t music.Track) {
 	if t.ID == "" {
 		return
+	}
+	if t.Source == "" {
+		t.Source = SourceID
 	}
 	s.mu.Lock()
 	out := []music.Track{t}

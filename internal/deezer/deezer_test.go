@@ -1283,3 +1283,10 @@ func TestEndToEndDecryptedStreaming(t *testing.T) {
 		t.Fatalf("unexpected upload stream: %+v, fmts=%v", stUp, f.lastMediaFmts)
 	}
 }
+
+func TestTrackSetsSourceID(t *testing.T) {
+	tr, ok := parseTrack(rawObj{"id": float64(101), "title": "Track"})
+	if !ok || tr.Source != SourceID {
+		t.Fatalf("parseTrack = (%+v, %v), want Source=%q", tr, ok, SourceID)
+	}
+}

@@ -789,6 +789,7 @@ func trackToMusic(uri string, t *spTrack) music.Track {
 	dur := int64(max(t.durationMs, 0))
 	return music.Track{
 		ID:          id,
+		Source:      SourceID,
 		Name:        cmp.Or(t.name, "Unknown"),
 		Artists:     artistsToMusic(t.artists),
 		Album:       alb,

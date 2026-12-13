@@ -268,6 +268,7 @@ func trackAs(r *wireResource, id, storefront string) music.Track {
 	}
 	return music.Track{
 		ID:          id,
+		Source:      SourceID,
 		Name:        strings.TrimSpace(attrs.Name),
 		Artists:     extractArtists(r),
 		Album:       alb,
