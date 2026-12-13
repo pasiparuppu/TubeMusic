@@ -4,6 +4,9 @@ import (
 	"slices"
 	"testing"
 
+	"bitchord/internal/apple"
+	"bitchord/internal/deezer"
+	"bitchord/internal/spotify"
 	"bitchord/internal/tidal"
 )
 
@@ -32,5 +35,13 @@ func TestServicesAreOffUntilTurnedOn(t *testing.T) {
 	a.setPluginEnabled(svc, false)
 	if slices.Contains(a.libs, svc) || len(a.settings.EnabledServices) != 0 {
 		t.Fatalf("turned off, the service is on: %v", a.settings.EnabledServices)
+	}
+}
+
+func TestStreamingServicesRegisteredOptIn(t *testing.T) {
+	for _, id := range []string{spotify.SourceID, apple.SourceID, deezer.SourceID, tidal.SourceID} {
+		if !optInService(id) {
+			t.Errorf("%s should be registered as an opt-in service", id)
+		}
 	}
 }

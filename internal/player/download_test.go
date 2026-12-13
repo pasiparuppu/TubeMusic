@@ -191,3 +191,19 @@ func TestSaveSongGoesOn(t *testing.T) {
 		t.Error("left the part behind")
 	}
 }
+
+// A confidential stream stays in memory, is never kept in the disk cache, and
+// cannot be exported as a file.
+func TestConfidentialStreamNeverCachedOrSaved(t *testing.T) {
+	var asked int
+	src := streamer{st: music.Stream{URL: "http://127.0.0.1/x", Type: "ogg", Confidential: true}, asked: &asked}
+	p := New(func(func()) {})
+	p.Cache = NewCache(t.TempDir(), 1<<30)
+	if f := p.Cache.part(&src.st); f != nil {
+		f.Close()
+		t.Fatal("allocated a cache file for a confidential stream")
+	}
+	if _, err := p.FindSong(src, music.Track{ID: "1", Source: "src"}, "high"); err != music.ErrUnsupported {
+		t.Fatalf("FindSong on confidential stream = %v, want ErrUnsupported", err)
+	}
+}

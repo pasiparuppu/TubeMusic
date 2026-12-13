@@ -121,7 +121,7 @@ func (c *Cache) download(source, id, quality string, st *music.Stream) *download
 // nil if the cache would not keep it. Each has a name of its own: the same
 // song played again while it still comes in has another.
 func (c *Cache) part(st *music.Stream) *os.File {
-	if c == nil {
+	if c == nil || st == nil || st.Confidential {
 		return nil
 	}
 	c.mu.Lock()
@@ -146,6 +146,9 @@ func (c *Cache) part(st *music.Stream) *os.File {
 // the source says it is, or else the one asked for. It returns where the song
 // is: kept, or still at part.
 func (c *Cache) keep(source, id, quality string, st *music.Stream, part string, n int64) (string, bool) {
+	if st == nil || st.Confidential {
+		return part, false
+	}
 	c.mu.Lock()
 	limit := c.limit
 	c.mu.Unlock()

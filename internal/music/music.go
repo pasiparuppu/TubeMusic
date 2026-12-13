@@ -264,6 +264,10 @@ type Stream struct {
 	Peak    float64           `json:"peak,omitempty"`
 	Gain    float64           `json:"gain,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+	// Confidential says the audio was decrypted for playback only: the player
+	// keeps it in memory alone, never writes it to the disk cache, and refuses
+	// to export it to a file.
+	Confidential bool `json:"confidential,omitempty"`
 }
 
 // Lyrics are a track's words: as LRC, the simple way, or as timed Lines, which
