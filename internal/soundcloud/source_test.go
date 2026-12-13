@@ -32,6 +32,9 @@ type fake struct {
 	calls    []string // method and path of api calls
 	bodies   map[string]string
 	playlist []int64
+	siteHits int
+	// override answers a request in place of the fake, if it says so.
+	override func(w http.ResponseWriter, r *http.Request) bool
 }
 
 func newFake(t *testing.T) *fake {
@@ -42,8 +45,17 @@ func newFake(t *testing.T) *fake {
 }
 
 func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	override := f.override
+	f.mu.Unlock()
+	if override != nil && override(w, r) {
+		return
+	}
 	switch {
 	case r.URL.Path == "/":
+		f.mu.Lock()
+		f.siteHits++
+		f.mu.Unlock()
 		fmt.Fprint(w, `<html><script crossorigin src="/assets/vendor.js"></script><script crossorigin src="/assets/app.js"></script></html>`)
 		return
 	case r.URL.Path == "/assets/app.js":
@@ -121,6 +133,9 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	case "tracks":
 		var rows []string
 		for _, id := range strings.Split(r.URL.Query().Get("ids"), ",") {
+			if id == "99" {
+				continue // taken down
+			}
 			var n int
 			fmt.Sscan(id, &n)
 			rows = append(rows, track(n, ""))
@@ -195,7 +210,8 @@ func newSource(t *testing.T, f *fake, signIn WebSignInFunc) *Source {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.c.api, s.c.site = f.srv.URL+"/api", f.srv.URL
+	s.c.api, s.c.site, s.c.graph = f.srv.URL+"/api", f.srv.URL, f.srv.URL+"/graphql"
+	s.c.sleep = func(time.Duration) {}
 	return s
 }
 
@@ -390,7 +406,7 @@ func TestParseHLS(t *testing.T) {
 
 func TestUnsupported(t *testing.T) {
 	s := &Source{}
-	if s.Can("comments") || s.Can("lyrics") || !s.Can("stream") {
+	if !s.Can("comments") || s.Can("lyrics") || s.Can("followArtist") || !s.Can("stream") {
 		t.Error("can")
 	}
 	if s.Info().Download {

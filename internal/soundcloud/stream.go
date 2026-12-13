@@ -106,45 +106,54 @@ func kbps(preset, typ string) int {
 	return 160
 }
 
-// rank orders options for quality: whole files first, then the bit rate
-// nearest what's asked, not over it before over it.
+// rank orders options for quality as the web player would pick: AAC before
+// MP3, then the bit rate nearest what's asked, not over it before over it,
+// then the whole file before pieces.
 func rank(opts []option, quality string) {
 	want := 256
 	if quality == "standard" {
-		want = 128
+		want = 160
 	}
-	key := func(o option) (int, int, int) {
-		p, over, dist := 1, 0, want-o.kbps
-		if o.progressive {
-			p = 0
+	key := func(o option) [4]int {
+		var k [4]int
+		if o.typ == "mp3" {
+			k[0] = 1
 		}
+		k[2] = want - o.kbps
 		if o.kbps > want {
-			over, dist = 1, o.kbps-want
+			k[1], k[2] = 1, o.kbps-want
 		}
-		return p, over, dist
+		if !o.progressive {
+			k[3] = 1
+		}
+		return k
 	}
 	slices.SortStableFunc(opts, func(a, b option) int {
-		a1, a2, a3 := key(a)
-		b1, b2, b3 := key(b)
-		if a1 != b1 {
-			return a1 - b1
+		ka, kb := key(a), key(b)
+		for i := range ka {
+			if ka[i] != kb[i] {
+				return ka[i] - kb[i]
+			}
 		}
-		if a2 != b2 {
-			return a2 - b2
-		}
-		return a3 - b3
+		return 0
 	})
+}
+
+// grade is the quality of the app's a bit rate is: SoundCloud's high is
+// 256k AAC, for Go+; everything else is standard.
+func grade(kbps int) string {
+	if kbps >= 256 {
+		return "high"
+	}
+	return "standard"
 }
 
 func (s *Source) Stream(tid, quality string) (*music.Stream, error) {
 	if !numeric(tid) {
 		return nil, music.ErrUnavailable
 	}
-	var t object
-	if err := s.c.get("tracks/"+tid, nil, &t); err != nil {
-		if st := statusOf(err); st == http.StatusNotFound || st == http.StatusForbidden {
-			return nil, music.Fail(music.ErrUnavailable, "SoundCloud doesn't have this track anymore")
-		}
+	t, err := s.track(tid)
+	if err != nil {
 		return nil, err
 	}
 	switch {
@@ -153,16 +162,15 @@ func (s *Source) Stream(tid, quality string) (*music.Stream, error) {
 	case t.Policy == "SNIP":
 		return nil, music.Fail(music.ErrUnavailable, "SoundCloud only plays a preview of this track")
 	}
-	opts := options(&t)
+	opts := options(t)
 	if len(opts) == 0 {
 		return nil, music.Fail(music.ErrUnavailable, "SoundCloud streams this track only with copy protection")
 	}
 	rank(opts, quality)
 	var last error
 	for _, o := range opts {
-		st, err := s.open(&t, o)
+		st, err := s.open(t, o)
 		if err == nil {
-			st.Quality = quality
 			return st, nil
 		}
 		last = err
@@ -170,8 +178,20 @@ func (s *Source) Stream(tid, quality string) (*music.Stream, error) {
 	return nil, last
 }
 
-// open resolves option o of track t to audio the player can read.
-func (s *Source) open(t *object, o option) (*music.Stream, error) {
+// track reads a track to play.
+func (s *Source) track(tid string) (*object, error) {
+	var t object
+	if err := s.c.get("tracks/"+tid, nil, &t); err != nil {
+		if statusOf(err) == http.StatusNotFound {
+			return nil, music.Fail(music.ErrUnavailable, "SoundCloud doesn't have this track anymore")
+		}
+		return nil, err
+	}
+	return &t, nil
+}
+
+// resolve asks where option o of track t is.
+func (s *Source) resolve(t *object, o option) (string, error) {
 	var q url.Values
 	if t.TrackAuthorization != "" {
 		q = url.Values{"track_authorization": {t.TrackAuthorization}}
@@ -180,17 +200,26 @@ func (s *Source) open(t *object, o option) (*music.Stream, error) {
 		URL string `json:"url"`
 	}
 	if err := s.c.get(o.url, q, &where); err != nil {
-		return nil, err
+		return "", err
 	}
 	if where.URL == "" {
-		return nil, errors.New("soundcloud: the stream resolved to nothing")
+		return "", errors.New("soundcloud: the stream resolved to nothing")
 	}
-	st := &music.Stream{Type: o.typ, BitRate: o.kbps * 1000}
+	return where.URL, nil
+}
+
+// open resolves option o of track t to audio the player can read.
+func (s *Source) open(t *object, o option) (*music.Stream, error) {
+	where, err := s.resolve(t, o)
+	if err != nil {
+		return nil, err
+	}
+	st := &music.Stream{Type: o.typ, BitRate: o.kbps * 1000, Quality: grade(o.kbps)}
 	if o.progressive {
-		st.URL = where.URL
+		st.URL = where
 		return st, nil
 	}
-	pl, err := s.playlist(where.URL)
+	pl, err := s.playlist(where)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +227,26 @@ func (s *Source) open(t *object, o option) (*music.Stream, error) {
 		st.URL = whole
 		return st, nil
 	}
-	st.URL, err = s.hls.add(pl, o.typ)
+	tid := string(t.ID)
+	// The pieces' addresses are signed for a while; past it, the same
+	// stream is resolved again for new ones.
+	renew := func() (*mediaList, error) {
+		t, err := s.track(tid)
+		if err != nil {
+			return nil, err
+		}
+		for _, again := range options(t) {
+			if !again.progressive && again.typ == o.typ && again.kbps == o.kbps {
+				where, err := s.resolve(t, again)
+				if err != nil {
+					return nil, err
+				}
+				return s.playlist(where)
+			}
+		}
+		return nil, music.ErrUnavailable
+	}
+	st.URL, err = s.hls.add(pl, o.typ, renew)
 	return st, err
 }
 
@@ -399,16 +447,17 @@ type relayed struct {
 	list  *mediaList
 	typ   string
 	added time.Time
+	// renew resolves the stream again, for pieces whose addresses lapsed.
+	renew func() (*mediaList, error)
 }
 
-// relayFor is how long a relayed stream can be read: as long as its pieces'
-// signed addresses may last.
+// relayFor is how long a relayed stream is kept to be read again.
 const relayFor = 6 * time.Hour
 
 var mimeTypes = map[string]string{"mp3": "audio/mpeg", "m4a": "audio/mp4", "aac": "audio/aac", "ogg": "audio/ogg"}
 
 // add serves m, of type typ, and answers where.
-func (r *relay) add(m *mediaList, typ string) (string, error) {
+func (r *relay) add(m *mediaList, typ string, renew func() (*mediaList, error)) (string, error) {
 	r.once.Do(r.start)
 	if r.err != nil {
 		return "", r.err
@@ -423,7 +472,7 @@ func (r *relay) add(m *mediaList, typ string) (string, error) {
 			delete(r.streams, k)
 		}
 	}
-	r.streams[key] = &relayed{list: m, typ: typ, added: time.Now()}
+	r.streams[key] = &relayed{list: m, typ: typ, added: time.Now(), renew: renew}
 	return r.base + "/" + key + "." + typ, nil
 }
 
@@ -447,6 +496,10 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	key, _, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, "/"), ".")
 	r.mu.Lock()
 	st := r.streams[key]
+	var list *mediaList
+	if st != nil {
+		list = st.list
+	}
 	r.mu.Unlock()
 	if st == nil || (req.Method != "GET" && req.Method != "HEAD") {
 		http.NotFound(w, req)
@@ -456,11 +509,24 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if req.Method == "HEAD" {
 		return
 	}
-	started := false
-	for _, p := range st.list.pieces {
-		err := r.copyPiece(req, w, p, &started)
+	started, renewed := false, false
+	for i := 0; i < len(list.pieces); i++ {
+		n, err := r.copyPiece(req, w, list.pieces[i], &started)
 		if err == nil {
 			continue
+		}
+		// A piece refused before any of it came may have lapsed: the
+		// stream is resolved again once, for the same piece of the new list.
+		if n == 0 && !renewed && st.renew != nil && lapsed(err) {
+			renewed = true
+			if fresh, rerr := st.renew(); rerr == nil && len(fresh.pieces) == len(list.pieces) {
+				list = fresh
+				r.mu.Lock()
+				st.list = fresh
+				r.mu.Unlock()
+				i--
+				continue
+			}
 		}
 		if !started {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -471,19 +537,26 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// copyPiece writes piece p to w.
-func (r *relay) copyPiece(req *http.Request, w http.ResponseWriter, p piece, started *bool) error {
+// lapsed says whether a piece was refused as its signed address would be
+// once it lapses.
+func lapsed(err error) bool {
+	s := statusOf(err)
+	return s == http.StatusForbidden || s == http.StatusUnauthorized || s == http.StatusNotFound || s == http.StatusGone
+}
+
+// copyPiece writes piece p to w, and answers how much of it.
+func (r *relay) copyPiece(req *http.Request, w http.ResponseWriter, p piece, started *bool) (int64, error) {
 	get, err := http.NewRequestWithContext(req.Context(), "GET", p.url, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	get.Header.Set("User-Agent", userAgent)
+	get.Header.Set("User-Agent", UserAgent)
 	if p.length >= 0 {
 		get.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", p.from, p.from+p.length-1))
 	}
 	res, err := r.media.Do(get)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer res.Body.Close()
 	body := io.Reader(res.Body)
@@ -492,17 +565,17 @@ func (r *relay) copyPiece(req *http.Request, w http.ResponseWriter, p piece, sta
 	case res.StatusCode == http.StatusOK && p.length >= 0:
 		// The whole file, of which the range is wanted.
 		if _, err := io.CopyN(io.Discard, res.Body, p.from); err != nil {
-			return err
+			return 0, err
 		}
 		body = io.LimitReader(res.Body, p.length)
 	case res.StatusCode == http.StatusOK:
 	default:
-		return errors.New(res.Status)
+		return 0, &ErrHTTP{Status: res.StatusCode}
 	}
 	*started = true
 	n, err := io.Copy(w, body)
 	if err == nil && p.length >= 0 && n != p.length {
 		err = io.ErrUnexpectedEOF
 	}
-	return err
+	return n, err
 }

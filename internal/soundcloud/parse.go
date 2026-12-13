@@ -16,6 +16,10 @@ const SourceID = "soundcloud"
 // mixes and charts, which go by urn.
 const systemPrefix = "soundcloud:system-playlists:"
 
+// trackAlbum starts the ID of the album a track names, by the track's ID:
+// api-v2 names the album, not the set it is.
+const trackAlbum = "track:"
+
 // id is an ID of api-v2, a number, or a string such as a urn.
 type id string
 
@@ -64,10 +68,13 @@ type object struct {
 		AlbumTitle string `json:"album_title"`
 		Explicit   bool   `json:"explicit"`
 	} `json:"publisher_metadata"`
-	ReleaseDate string  `json:"release_date"`
-	DisplayDate string  `json:"display_date"`
-	PublishedAt string  `json:"published_at"`
-	User        *object `json:"user"`
+	ReleaseDate string `json:"release_date"`
+	DisplayDate string `json:"display_date"`
+	PublishedAt string `json:"published_at"`
+	CreatedAt   string `json:"created_at"`
+	// A comment's
+	Body string  `json:"body"`
+	User *object `json:"user"`
 
 	// A user's
 	Username  string `json:"username"`
@@ -131,11 +138,20 @@ func (o *object) playlistID() string {
 
 // sizes are the sizes sndcdn.com serves a picture at, named at the end of
 // its file's name.
-var sizes = []string{"mini", "tiny", "small", "badge", "t67x67", "large", "t300x300", "crop", "t500x500", "original", "t120x120", "t200x200", "t240x240"}
+var sizes = []string{"mini", "tiny", "small", "badge", "t67x67", "large", "t120x120", "t200x200", "t240x240",
+	"t300x300", "crop", "t500x500", "t1080x1080", "t1240x260", "t2480x520", "original"}
 
-// artwork is the picture at u at 500 pixels across, where its URL says its
-// size.
-func artwork(u string) string {
+const (
+	listed = "t500x500"   // what lists show a picture at
+	large  = "t1080x1080" // a page's heading picture, the largest made of every upload
+	banner = "t2480x520"  // an artist's banner, as the web player draws it
+)
+
+// artwork is the picture at u at the size lists show it.
+func artwork(u string) string { return sized(u, listed) }
+
+// sized is the picture at u at size, where its URL says its size.
+func sized(u, size string) string {
 	if u == "" {
 		return ""
 	}
@@ -147,7 +163,7 @@ func artwork(u string) string {
 	}
 	for _, s := range sizes {
 		if u[dash+1:dot] == s {
-			return u[:dash+1] + "t500x500" + u[dot:]
+			return u[:dash+1] + size + u[dot:]
 		}
 	}
 	return u
@@ -168,7 +184,7 @@ func toArtist(u *object) music.Artist {
 	}
 	a := music.Artist{ID: string(u.ID), Name: u.Username, ImageURL: avatar(u), URL: u.PermalinkURL}
 	if u.Visuals != nil && len(u.Visuals.Visuals) > 0 {
-		a.Banner = u.Visuals.Visuals[0].URL
+		a.Banner = sized(u.Visuals.Visuals[0].URL, banner)
 	}
 	return a
 }
@@ -197,6 +213,10 @@ func toTrack(o *object) (music.Track, bool) {
 	if o.Publisher != nil {
 		t.Album.Name = o.Publisher.AlbumTitle
 		t.Explicit = o.Publisher.Explicit
+		if t.Album.Name != "" {
+			// Which set it is, is looked up when it's opened.
+			t.Album.ID = trackAlbum + t.ID
+		}
 	}
 	t.Album.Released = date(o.ReleaseDate, o.DisplayDate)
 	t.Unavailable = o.Policy == "BLOCK" || o.Policy == "SNIP" || (o.Streamable != nil && !*o.Streamable)

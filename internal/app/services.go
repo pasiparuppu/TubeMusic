@@ -48,7 +48,10 @@ func (a *app) makeServices() []*library {
 		{subsonic.SourceID, func() (music.Source, error) { return subsonic.New(userDataDir(subsonic.SourceID), open) }},
 		{soundcloud.SourceID, func() (music.Source, error) {
 			return soundcloud.New(userDataDir(soundcloud.SourceID), func(url, cookiesOf string, until []string) (string, error) {
-				return a.webSignIn(plugin.WebSignIn{Plugin: soundcloud.SourceID, Name: "SoundCloud", URL: url, CookiesOf: cookiesOf, Until: until})
+				// The window tells the site the agent the API calls go with,
+				// as the cookies it gives were issued to that agent; its
+				// bot check, if it asks, opens in the same window.
+				return a.webSignIn(plugin.WebSignIn{Plugin: soundcloud.SourceID, Name: "SoundCloud", URL: url, CookiesOf: cookiesOf, Until: until, UserAgent: soundcloud.UserAgent})
 			})
 		}},
 		{tidal.SourceID, func() (music.Source, error) { return tidal.New(userDataDir(tidal.SourceID), open) }},

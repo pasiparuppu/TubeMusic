@@ -16,8 +16,11 @@ import (
 // api-v2 takes a playlist's tracks only as the whole list of their IDs, so an
 // edit reads the list, changes it and writes it back.
 
-// maxPages is how many pages a whole list is read to.
-const maxPages = 10
+// A whole list is read up to maxPages pages of wholePage rows.
+const (
+	maxPages  = 100
+	wholePage = "200"
+)
 
 func (s *Source) forgetLikes() {
 	s.mu.Lock()
@@ -59,15 +62,23 @@ func (s *Source) IsLiked(ids []string) (map[string]bool, error) {
 	stale := s.liked == nil || time.Since(s.likedAt) > 10*time.Minute
 	s.mu.Unlock()
 	if stale {
-		var l struct {
-			Collection []id `json:"collection"`
-		}
-		if err := s.c.get("me/track_likes/ids", url.Values{"limit": {"5000"}}, &l); err != nil {
-			return nil, err
-		}
 		liked := map[string]bool{}
-		for _, i := range l.Collection {
-			liked[string(i)] = true
+		path, query := "me/track_likes/ids", url.Values{"limit": {wholePage}, "linked_partitioning": {"1"}}
+		for range maxPages {
+			var l struct {
+				Collection []id   `json:"collection"`
+				NextHref   string `json:"next_href"`
+			}
+			if err := s.c.get(path, query, &l); err != nil {
+				return nil, err
+			}
+			for _, i := range l.Collection {
+				liked[string(i)] = true
+			}
+			if l.NextHref == "" || len(l.Collection) == 0 {
+				break
+			}
+			path, query = l.NextHref, nil
 		}
 		s.mu.Lock()
 		s.liked, s.likedAt = liked, time.Now()
@@ -114,7 +125,7 @@ func (s *Source) Like(tid string, on bool) error {
 // all reads every page of a list, up to maxPages.
 func (s *Source) all(path string) ([]object, error) {
 	var out []object
-	query := listQuery("limit", "50")
+	query := listQuery("limit", wholePage)
 	for range maxPages {
 		var l listing
 		if err := s.c.get(path, query, &l); err != nil {
@@ -338,13 +349,36 @@ func (s *Source) RemoveFromPlaylist(pid string, trackIDs []string) error {
 	})
 }
 
+// MovePlaylistTrack moves a track by where the playlist's page shows it,
+// which leaves out the rows it can't read, such as tracks taken down: the
+// whole list, those included, is written back.
 func (s *Source) MovePlaylistTrack(pid string, from, to int) error {
-	return s.edit(pid, func(ids []int64) ([]int64, error) {
-		if from < 0 || from >= len(ids) || to < 0 || to >= len(ids) {
-			return nil, errors.New("soundcloud: no such place in the playlist")
+	if err := s.own(pid); err != nil {
+		return err
+	}
+	set, err := s.set(pid)
+	if err != nil {
+		return err
+	}
+	var held []int64
+	var shown []int // where each row shown is in the whole list
+	for i := range set.Tracks {
+		t := &set.Tracks[i]
+		n, err := strconv.ParseInt(string(t.ID), 10, 64)
+		if err != nil {
+			return fmt.Errorf("soundcloud: playlist %s lists a track without its ID", pid)
 		}
-		t := ids[from]
-		ids = slices.Delete(ids, from, from+1)
-		return slices.Insert(ids, to, t), nil
-	})
+		if _, ok := toTrack(t); ok {
+			shown = append(shown, i)
+		}
+		held = append(held, n)
+	}
+	if from < 0 || from >= len(shown) || to < 0 || to >= len(shown) {
+		return errors.New("soundcloud: no such place in the playlist")
+	}
+	at, dest := shown[from], shown[to]
+	t := held[at]
+	held = slices.Delete(held, at, at+1)
+	held = slices.Insert(held, dest, t)
+	return s.write(pid, map[string]any{"tracks": held})
 }
