@@ -51,7 +51,14 @@ type wArtist struct {
 }
 
 type wAlbum struct {
-	ID              id        `json:"id"`
+	ID             id     `json:"id"`
+	Type           string `json:"type"`
+	Explicit       bool   `json:"explicit"`
+	Popularity     int    `json:"popularity"`
+	NumberOfTracks int    `json:"numberOfTracks"`
+	MediaMetadata  struct {
+		Tags []string `json:"tags"`
+	} `json:"mediaMetadata"`
 	Title           string    `json:"title"`
 	Version         string    `json:"version"`
 	Cover           string    `json:"cover"`
@@ -329,18 +336,25 @@ func addCard(sec *music.Section, kind string, raw json.RawMessage, user string) 
 		if p, ok := mixFrom(raw); ok {
 			sec.Playlists = append(sec.Playlists, p)
 		}
-	case "PAGE_LINKS", "PAGE_LINKS_CLOUD", "PAGE_LINK":
-		var l struct {
-			Title   string `json:"title"`
-			APIPath string `json:"apiPath"`
-			ImageID string `json:"imageId"`
-		}
-		if json.Unmarshal(raw, &l) == nil && l.Title != "" {
-			if page := strings.TrimPrefix(l.APIPath, "/"); strings.HasPrefix(page, pagesID) {
-				sec.Links = append(sec.Links, music.Link{Title: l.Title, Page: page})
-			}
-		}
 	}
+}
+
+// pageLink reads a card that links to another of Tidal's pages, whatever
+// kind of module it's in.
+func pageLink(raw json.RawMessage) (music.Link, bool) {
+	var l struct {
+		Title   string `json:"title"`
+		APIPath string `json:"apiPath"`
+		ImageID string `json:"imageId"`
+	}
+	if json.Unmarshal(raw, &l) != nil || l.Title == "" {
+		return music.Link{}, false
+	}
+	page := strings.TrimPrefix(l.APIPath, "/")
+	if !strings.HasPrefix(page, pagesID) {
+		return music.Link{}, false
+	}
+	return music.Link{Title: l.Title, Page: page, ImageURL: image(l.ImageID, 640, 426)}, true
 }
 
 // wPage is one of Tidal's pages, as its v1 API gives it: rows of modules.
@@ -368,7 +382,9 @@ func (p *wPage) sections(user string) []music.Section {
 		for _, m := range row.Modules {
 			sec := music.Section{Title: m.Title}
 			for _, raw := range m.PagedList.Items {
-				if m.Type == "MIXED_TYPES_LIST" {
+				if l, ok := pageLink(raw); ok {
+					sec.Links = append(sec.Links, l)
+				} else if m.Type == "MIXED_TYPES_LIST" {
 					body, kind := unwrap(raw)
 					addCard(&sec, kind, body, user)
 				} else {
@@ -406,4 +422,79 @@ func (p *wPage) mix() (music.Playlist, []music.Track) {
 		pl.Name = p.Title
 	}
 	return pl, tracks
+}
+
+// release is an album as an artist's discography lists it, with what tells
+// its copies apart: Tidal lists an album once for each master it holds, such
+// as a clean and an explicit one, or a hi-res one.
+type release struct {
+	album music.Album
+	key   string // the same for copies of one album
+	rank  [3]int // explicit, hi-res, popularity: the best copy has the most
+}
+
+func releasesOf(items []json.RawMessage) []release {
+	var out []release
+	for _, raw := range items {
+		body, _ := unwrap(raw)
+		var a wAlbum
+		if json.Unmarshal(body, &a) != nil || a.ID == "" || a.Title == "" {
+			continue
+		}
+		main := ""
+		if a.Artist != nil {
+			main = string(a.Artist.ID)
+		} else if len(a.Artists) > 0 {
+			main = string(a.Artists[0].ID)
+		}
+		key := strings.Join([]string{folded(a.Title), folded(a.Version), main, a.ReleaseDate, fmt.Sprint(a.NumberOfTracks)}, "\x00")
+		r := release{album: albumOf(a), key: key}
+		if a.Explicit {
+			r.rank[0] = 1
+		}
+		for _, tag := range a.MediaMetadata.Tags {
+			if tag == "HIRES_LOSSLESS" {
+				r.rank[1] = 1
+			}
+		}
+		r.rank[2] = a.Popularity
+		out = append(out, r)
+	}
+	return out
+}
+
+// distinct keeps one copy of each album, the best, where the first stood.
+func distinct(releases []release) []music.Album {
+	var kept []release
+	at := map[string]int{}
+	for _, r := range releases {
+		i, ok := at[r.key]
+		if !ok {
+			at[r.key] = len(kept)
+			kept = append(kept, r)
+			continue
+		}
+		if better(r.rank, kept[i].rank) {
+			kept[i] = r
+		}
+	}
+	out := make([]music.Album, len(kept))
+	for i, r := range kept {
+		out[i] = r.album
+	}
+	return out
+}
+
+func better(a, b [3]int) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return a[i] > b[i]
+		}
+	}
+	return false
+}
+
+// folded is text as copies of an album may each write it.
+func folded(text string) string {
+	return strings.ToLower(strings.Join(strings.Fields(text), " "))
 }

@@ -1,6 +1,7 @@
 package tidal
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -26,28 +29,33 @@ type fake struct {
 	routes map[string]func(w http.ResponseWriter, r *http.Request, form url.Values)
 	asked  []string // method, path and query of each call
 	forms  map[string]url.Values
+	bodies map[string]string
 	heads  map[string]http.Header
+	url    string
 }
 
 func newFake(t *testing.T) (*fake, *Source) {
 	f := &fake{t: t, routes: map[string]func(http.ResponseWriter, *http.Request, url.Values){},
-		forms: map[string]url.Values{}, heads: map[string]http.Header{}}
+		forms: map[string]url.Values{}, bodies: map[string]string{}, heads: map[string]http.Header{}}
 	srv := httptest.NewServer(f)
+	f.url = srv.URL
 	t.Cleanup(srv.Close)
 	s, err := New(t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.v1, s.v2, s.auth = srv.URL+"/v1", srv.URL+"/v2", srv.URL+"/oauth2"
-	s.poll, s.slowing = time.Millisecond, time.Millisecond
+	s.v1, s.v2, s.open, s.auth = srv.URL+"/v1", srv.URL+"/v2", srv.URL+"/open", srv.URL+"/oauth2"
+	s.poll, s.pollFloor, s.slowing, s.settle = time.Millisecond, time.Millisecond, time.Millisecond, time.Millisecond
 	return f, s
 }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
 	form := url.Values{}
+	var body []byte
 	if r.Method != http.MethodGet {
-		body, _ := io.ReadAll(r.Body)
+		body, _ = io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		form, _ = url.ParseQuery(string(body))
 		if len(r.PostForm) > 0 {
 			form = r.PostForm
@@ -57,6 +65,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.asked = append(f.asked, key+"?"+r.URL.RawQuery)
 	f.forms[key] = form
+	f.bodies[key] = string(body)
 	f.heads[key] = r.Header.Clone()
 	h := f.routes[key]
 	f.mu.Unlock()
@@ -157,9 +166,9 @@ func TestRefresh(t *testing.T) {
 		}
 		w.Write([]byte(`{"access_token":"new","expires_in":14400}`))
 	}
-	f.json("GET /v1/users/42", map[string]any{"id": 42, "username": "ada"})
+	f.json("GET /v1/users/42", map[string]any{"id": 42, "username": "ada@example.com"})
 	acc, err := s.Account()
-	if err != nil || acc == nil || acc.Name != "ada" {
+	if err != nil || acc == nil || acc.Name != "Tidal" {
 		t.Fatalf("account %+v, %v", acc, err)
 	}
 	if h := f.heads["GET /v1/users/42"].Get("Authorization"); h != "Bearer new" {
@@ -189,7 +198,7 @@ func TestRefresh(t *testing.T) {
 	}
 }
 
-func manifest(v any) string {
+func bts(v any) string {
 	data, _ := json.Marshal(v)
 	return base64.StdEncoding.EncodeToString(data)
 }
@@ -199,8 +208,9 @@ func playback(level, mime, m string) map[string]any {
 		"manifest": m, "trackReplayGain": -7.5, "trackPeakAmplitude": 0.98}
 }
 
-// A single unencrypted file plays; segments fall back to the level below,
-// and anything encrypted doesn't play.
+// A single unencrypted file plays; what can't be played here, encrypted
+// included, falls back to the level below; only a track encrypted at every
+// level says so.
 func TestStream(t *testing.T) {
 	f, s := newFake(t)
 	signedIn(s)
@@ -208,11 +218,15 @@ func TestStream(t *testing.T) {
 	f.routes["GET /v1/tracks/1/playbackinfopostpaywall"] = func(w http.ResponseWriter, r *http.Request, _ url.Values) {
 		json.NewEncoder(w).Encode(served[r.URL.Query().Get("audioquality")])
 	}
-	flac := manifest(map[string]any{"mimeType": "audio/flac", "codecs": "flac", "encryptionType": "NONE", "urls": []string{"https://cdn/a.flac"}})
-	dash := base64.StdEncoding.EncodeToString([]byte(`<MPD><Period><AdaptationSet><Representation codecs="flac"><SegmentTemplate initialization="i" media="m$Number$"/></Representation></AdaptationSet></Period></MPD>`))
-	served["HI_RES_LOSSLESS"] = playback("HI_RES_LOSSLESS", dashManifest, dash)
+	flac := bts(map[string]any{"mimeType": "audio/flac", "codecs": "flac", "encryptionType": "NONE", "urls": []string{"https://cdn/a.flac"}})
+	aac := bts(map[string]any{"mimeType": "audio/mp4", "codecs": "mp4a.40.2", "encryptionType": "NONE", "urls": []string{"https://cdn/a.m4a"}})
+	locked := bts(map[string]any{"mimeType": "audio/flac", "codecs": "flac", "encryptionType": "OLD_AES", "keyId": "k", "urls": []string{"https://cdn/x"}})
+	protected := base64.StdEncoding.EncodeToString([]byte(`<MPD><Period><AdaptationSet><ContentProtection schemeIdUri="urn:uuid:edef8ba9"/></AdaptationSet></Period></MPD>`))
+	atmos := bts(map[string]any{"mimeType": "audio/mp4", "codecs": "eac3", "urls": []string{"https://cdn/x"}})
+	served["HI_RES_LOSSLESS"] = playback("HI_RES_LOSSLESS", dashManifest, protected)
 	served["LOSSLESS"] = playback("LOSSLESS", btsManifest, flac)
-	served["HIGH"] = playback("HIGH", btsManifest, manifest(map[string]any{"mimeType": "audio/mp4", "codecs": "mp4a.40.2", "encryptionType": "NONE", "urls": []string{"https://cdn/a.m4a"}}))
+	served["HIGH"] = playback("HIGH", btsManifest, aac)
+	served["LOW"] = playback("LOW", btsManifest, atmos)
 
 	st, err := s.Stream("1", "lossless")
 	if err != nil {
@@ -221,28 +235,30 @@ func TestStream(t *testing.T) {
 	if st.URL != "https://cdn/a.flac" || st.Type != "flac" || st.Quality != "lossless" || st.Gain != -7.5 || st.Peak != 0.98 {
 		t.Errorf("lossless = %+v", st)
 	}
-	st, err = s.Stream("1", "hires")
-	if err != nil || st.Type != "flac" {
-		t.Errorf("hi-res fell back to %+v, %v", st, err)
+	if st, err = s.Stream("1", "hires"); err != nil || st.Type != "flac" {
+		t.Errorf("protected hi-res fell back to %+v, %v", st, err)
 	}
-	st, err = s.Stream("1", "high")
-	if err != nil || st.Type != "m4a" || st.Quality != "high" {
+	if st, err = s.Stream("1", "high"); err != nil || st.Type != "m4a" || st.Quality != "high" {
 		t.Errorf("high = %+v, %v", st, err)
 	}
 	if !strings.Contains(strings.Join(f.asked, "\n"), "audioquality=HIGH&countryCode=NO") {
 		t.Errorf("asked %v", f.asked)
 	}
 
-	served["LOSSLESS"] = playback("LOSSLESS", btsManifest, manifest(map[string]any{"mimeType": "audio/flac", "codecs": "flac", "encryptionType": "OLD_AES", "keyId": "k", "urls": []string{"https://cdn/x"}}))
-	if _, err := s.Stream("1", "lossless"); !errors.Is(err, music.ErrUnavailable) || music.Reason(err) != reasonEncrypted {
-		t.Errorf("encrypted: %v", err)
+	served["LOSSLESS"] = playback("LOSSLESS", btsManifest, locked)
+	if st, err = s.Stream("1", "lossless"); err != nil || st.Type != "m4a" {
+		t.Errorf("encrypted lossless fell back to %+v, %v", st, err)
 	}
-	served["HI_RES_LOSSLESS"] = playback("HI_RES_LOSSLESS", dashManifest, base64.StdEncoding.EncodeToString([]byte(`<MPD><ContentProtection schemeIdUri="urn:uuid:edef8ba9"/></MPD>`)))
-	if _, err := s.Stream("1", "hires"); !errors.Is(err, music.ErrUnavailable) {
-		t.Errorf("protected DASH: %v", err)
+	served["HIGH"] = playback("HIGH", btsManifest, locked)
+	if _, err := s.Stream("1", "lossless"); !errors.Is(err, music.ErrUnavailable) || music.Reason(err) != reasonNoFormat {
+		t.Errorf("nothing playable: %v", err)
 	}
-	served["HIGH"]["assetPresentation"] = "PREVIEW"
-	if _, err := s.Stream("1", "high"); !errors.Is(err, music.ErrUnavailable) || music.Reason(err) != reasonPreview {
+	served["LOW"] = playback("LOW", btsManifest, locked)
+	if _, err := s.Stream("1", "hires"); !errors.Is(err, music.ErrUnavailable) || music.Reason(err) != reasonEncrypted {
+		t.Errorf("encrypted at every level: %v", err)
+	}
+	served["LOW"]["assetPresentation"] = "PREVIEW"
+	if _, err := s.Stream("1", "standard"); !errors.Is(err, music.ErrUnavailable) || music.Reason(err) != reasonPreview {
 		t.Errorf("preview: %v", err)
 	}
 
@@ -252,6 +268,90 @@ func TestStream(t *testing.T) {
 	}
 	if _, err := s.Stream("2", "high"); !errors.Is(err, music.ErrUnavailable) || music.Reason(err) != "You need a subscription" {
 		t.Errorf("refused: %v", err)
+	}
+	f.routes["GET /v1/tracks/3/playbackinfopostpaywall"] = func(w http.ResponseWriter, r *http.Request, _ url.Values) {
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}
+	if _, err := s.Stream("3", "high"); err == nil || errors.Is(err, music.ErrUnavailable) {
+		t.Errorf("busy: %v", err)
+	}
+}
+
+func mpdOf(base, token string) string {
+	return base64.StdEncoding.EncodeToString([]byte(`<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT10S"><Period><AdaptationSet mimeType="audio/mp4">
+<Representation id="FLAC,96000,24" codecs="flac" bandwidth="4000">
+<SegmentTemplate timescale="96000" initialization="` + base + `/seg/0.mp4?token=` + token + `" media="` + base + `/seg/$Number$.mp4?token=` + token + `" startNumber="1">
+<SegmentTimeline><S d="384000" r="1"/><S d="192000"/></SegmentTimeline></SegmentTemplate>
+</Representation></AdaptationSet></Period></MPD>`))
+}
+
+// A hi-res track Tidal sends in segments plays as one file, served on this
+// computer, asking Tidal again when a segment's address runs out.
+func TestStreamSegments(t *testing.T) {
+	f, s := newFake(t)
+	signedIn(s)
+	infos := 0
+	f.routes["GET /v1/tracks/5/playbackinfopostpaywall"] = func(w http.ResponseWriter, r *http.Request, _ url.Values) {
+		if q := r.URL.Query().Get("audioquality"); q != "HI_RES_LOSSLESS" {
+			t.Errorf("asked for %s", q)
+		}
+		token := "old"
+		if infos++; infos > 1 {
+			token = "new"
+		}
+		json.NewEncoder(w).Encode(map[string]any{"assetPresentation": "FULL", "audioQuality": "HI_RES_LOSSLESS",
+			"manifestMimeType": dashManifest, "manifest": mpdOf(f.url, token), "bitDepth": 24, "sampleRate": 96000})
+	}
+	for _, n := range []string{"0", "1", "2", "3"} {
+		f.routes["GET /seg/"+n+".mp4"] = func(w http.ResponseWriter, r *http.Request, _ url.Values) {
+			token := r.URL.Query().Get("token")
+			if n == "2" && token == "old" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if r.Header.Get("Authorization") != "" {
+				t.Error("a segment was sent the token")
+			}
+			w.Write([]byte("[" + n + "]"))
+		}
+	}
+	st, err := s.Stream("5", "hires")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Type != "m4a" || st.Quality != "lossless" || !strings.HasPrefix(st.URL, "http://127.0.0.1:") {
+		t.Fatalf("stream %+v", st)
+	}
+	res, err := http.Get(st.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if string(body) != "[0][1][2][3]" || infos != 2 {
+		t.Errorf("served %q after %d asks", body, infos)
+	}
+	if res, err := http.Get(strings.TrimSuffix(st.URL, ".m4a") + "x.m4a"); err != nil || res.StatusCode != http.StatusNotFound {
+		t.Errorf("a guessed address answered %v, %v", res, err)
+	}
+}
+
+func TestReadMPD(t *testing.T) {
+	m, err := readMPD([]byte(`<MPD mediaPresentationDuration="PT1M"><BaseURL>https://cdn.example/a/</BaseURL><Period>
+<AdaptationSet codecs="mp4a.40.2"><Representation id="r1" bandwidth="320000">
+<SegmentTemplate timescale="10" initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/$Number%03d$-$Time$.mp4" startNumber="0">
+<SegmentTimeline><S t="0" d="200" r="-1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.codec != "mp4a.40.2" || m.init != "https://cdn.example/a/r1/init.mp4" || len(m.media) != 3 ||
+		m.media[2] != "https://cdn.example/a/r1/002-400.mp4" {
+		t.Errorf("read %+v", m)
+	}
+	if secs, ok := isoSeconds("PT3M25.5S"); !ok || secs != 205.5 {
+		t.Errorf("PT3M25.5S = %v", secs)
 	}
 }
 
@@ -305,55 +405,182 @@ func TestSearchAndLike(t *testing.T) {
 	}
 }
 
-// Edits of a playlist go with its ETag, by where its items are, a video
-// counting in Tidal's places but not in the app's.
+// fakePlaylist is a playlist of Tidal's, whose rows the newer API changes,
+// dropping the first move it's sent.
+type fakePlaylist struct {
+	rows    []entry // a video's track is "v"
+	patches int
+}
+
+func (p *fakePlaylist) items(w http.ResponseWriter, r *http.Request, _ url.Values) {
+	var items []string
+	for _, e := range p.rows {
+		if e.track == "v" {
+			items = append(items, `{"type":"video","item":{"id":99,"title":"v","itemUuid":"`+e.uuid+`"}}`)
+		} else {
+			items = append(items, `{"type":"track","item":{"id":`+e.track+`,"title":"t","itemUuid":"`+e.uuid+`"}}`)
+		}
+	}
+	w.Write([]byte(`{"items":[` + strings.Join(items, ",") + `],"totalNumberOfItems":` + strconv.Itoa(len(items)) + `}`))
+}
+
+type rowsBody struct {
+	Data []struct {
+		ID   string `json:"id"`
+		Type string `json:"type"`
+		Meta struct {
+			ItemID string `json:"itemId"`
+		} `json:"meta"`
+	} `json:"data"`
+	Meta struct {
+		PositionBefore string `json:"positionBefore"`
+	} `json:"meta"`
+}
+
+func (p *fakePlaylist) change(w http.ResponseWriter, r *http.Request, _ url.Values) {
+	var b rowsBody
+	if r.Header.Get("Content-Type") != "application/vnd.api+json" {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	json.Unmarshal(body, &b)
+	switch r.Method {
+	case http.MethodDelete:
+		for _, d := range b.Data {
+			p.rows = slices.DeleteFunc(p.rows, func(e entry) bool { return e.uuid == d.Meta.ItemID })
+		}
+	case http.MethodPatch:
+		if p.patches++; p.patches == 1 {
+			break // dropped
+		}
+		i := slices.IndexFunc(p.rows, func(e entry) bool { return e.uuid == b.Data[0].Meta.ItemID })
+		moved := p.rows[i]
+		p.rows = slices.Delete(p.rows, i, i+1)
+		at := len(p.rows)
+		if b.Meta.PositionBefore != "" {
+			at = slices.IndexFunc(p.rows, func(e entry) bool { return e.uuid == b.Meta.PositionBefore })
+		}
+		p.rows = slices.Insert(p.rows, at, moved)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (p *fakePlaylist) order() string {
+	var out []string
+	for _, e := range p.rows {
+		out = append(out, e.uuid)
+	}
+	return strings.Join(out, " ")
+}
+
+// Rows are removed and moved by their own IDs, as the app shows them, a
+// video counting in Tidal's rows but not the app's; a move Tidal dropped is
+// made again; and an edit refused for an old ETag is tried again.
 func TestPlaylistEdits(t *testing.T) {
 	f, s := newFake(t)
 	signedIn(s)
+	pl := &fakePlaylist{rows: []entry{{"1", "u1"}, {"v", "u5"}, {"2", "u2"}, {"3", "u3"}, {"4", "u4"}}}
+	tags := 0
 	f.routes["GET /v1/playlists/pl"] = func(w http.ResponseWriter, r *http.Request, _ url.Values) {
-		w.Header().Set("ETag", `"e1"`)
+		tags++
+		w.Header().Set("ETag", `"e`+strconv.Itoa(tags)+`"`)
 		w.Write([]byte(`{"uuid":"pl","title":"Mine","description":"d","creator":{"id":42}}`))
 	}
-	item := func(id string) string { return `{"type":"track","item":{"id":` + id + `,"title":"t` + id + `"}}` }
-	f.routes["GET /v1/playlists/pl/items"] = func(w http.ResponseWriter, r *http.Request, _ url.Values) {
-		w.Write([]byte(`{"items":[` + item("1") + `,{"type":"video","item":{"id":5,"title":"v"}},` + item("2") + `,` + item("3") + `],"totalNumberOfItems":4}`))
-	}
-	ok := func(w http.ResponseWriter, r *http.Request, _ url.Values) { w.Write([]byte(`{}`)) }
-	f.routes["DELETE /v1/playlists/pl/items/2,3"] = ok
-	f.routes["POST /v1/playlists/pl/items/0"] = ok
-	f.routes["POST /v1/playlists/pl"] = ok
-	f.routes["POST /v1/playlists/pl/items"] = ok
+	f.routes["GET /v1/playlists/pl/items"] = pl.items
+	f.routes["DELETE /open/playlists/pl/relationships/items"] = pl.change
+	f.routes["PATCH /open/playlists/pl/relationships/items"] = pl.change
 
 	p, err := s.Playlist("pl")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !p.Mine || len(p.Tracks) != 3 {
+	if !p.Mine || len(p.Tracks) != 4 {
 		t.Errorf("playlist %+v", p)
 	}
-	if err := s.RemoveFromPlaylist("pl", []string{"2", "3"}); err != nil {
+	if err := s.RemoveFromPlaylist("pl", []string{"2"}); err != nil {
 		t.Fatal(err)
 	}
-	if h := f.heads["DELETE /v1/playlists/pl/items/2,3"].Get("If-None-Match"); h != `"e1"` {
-		t.Errorf("If-None-Match = %q", h)
+	if got := pl.order(); got != "u1 u5 u3 u4" {
+		t.Errorf("after removing: %s", got)
 	}
-	if err := s.MovePlaylistTrack("pl", 0, 1); err != nil {
+	// Shown: 1 3 4. Moving 1 to the end goes after 4, dropped once.
+	if err := s.MovePlaylistTrack("pl", 0, 2); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.forms["POST /v1/playlists/pl/items/0"].Get("toIndex"); got != "2" {
-		t.Errorf("toIndex = %q", got)
+	if got := pl.order(); got != "u5 u3 u4 u1" || pl.patches != 2 {
+		t.Errorf("after moving to the end: %s, %d patches", got, pl.patches)
 	}
-	if err := s.RenamePlaylist("pl", "New"); err != nil {
+	// Shown: 3 4 1. Moving 1 first goes before 3, the video staying ahead.
+	if err := s.MovePlaylistTrack("pl", 2, 0); err != nil {
 		t.Fatal(err)
 	}
-	if form := f.forms["POST /v1/playlists/pl"]; form.Get("title") != "New" || form.Get("description") != "d" {
-		t.Errorf("rename %v", form)
+	var b rowsBody
+	json.Unmarshal([]byte(f.bodies["PATCH /open/playlists/pl/relationships/items"]), &b)
+	if b.Meta.PositionBefore != "u3" || b.Data[0].Meta.ItemID != "u1" || b.Data[0].Type != "tracks" {
+		t.Errorf("patch %s", f.bodies["PATCH /open/playlists/pl/relationships/items"])
 	}
+	if got := pl.order(); got != "u5 u1 u3 u4" {
+		t.Errorf("after moving first: %s", got)
+	}
+
+	renames := 0
+	f.routes["POST /v1/playlists/pl"] = func(w http.ResponseWriter, r *http.Request, form url.Values) {
+		if renames++; renames == 1 {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		if r.Header.Get("If-None-Match") == "" || form.Get("title") != "New" || form.Get("description") != "d" {
+			t.Errorf("rename %v %v", r.Header, form)
+		}
+	}
+	if err := s.RenamePlaylist("pl", "New"); err != nil || renames != 2 {
+		t.Errorf("rename: %v after %d", err, renames)
+	}
+	f.routes["POST /v1/playlists/pl/items"] = func(w http.ResponseWriter, r *http.Request, _ url.Values) {}
 	if err := s.AddToPlaylist("pl", []string{"8", "9"}); err != nil {
 		t.Fatal(err)
 	}
 	if form := f.forms["POST /v1/playlists/pl/items"]; form.Get("trackIds") != "8,9" || form.Get("onDupes") != "ADD" {
 		t.Errorf("add %v", form)
+	}
+}
+
+// A listing goes on to its total even when Tidal answers a page short.
+func TestAllPages(t *testing.T) {
+	f, s := newFake(t)
+	signedIn(s)
+	pages := 0
+	f.routes["GET /v1/users/42/favorites/artists"] = func(w http.ResponseWriter, r *http.Request, _ url.Values) {
+		pages++
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		var items []string
+		for i := range 90 {
+			items = append(items, `{"item":{"id":`+strconv.Itoa(offset+i+1)+`,"name":"a"}}`)
+		}
+		w.Write([]byte(`{"items":[` + strings.Join(items, ",") + `],"totalNumberOfItems":250}`))
+	}
+	b, err := s.Browse(followedPage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pages != 3 || len(b.Sections[0].Artists) != 270 || !b.Sections[0].Artists[0].Following {
+		t.Errorf("read %d pages, %d artists", pages, len(b.Sections[0].Artists))
+	}
+}
+
+// The account is named as the listener's profile names them, or else their
+// profile name, never by their username, which is their email.
+func TestAccountName(t *testing.T) {
+	f, s := newFake(t)
+	signedIn(s)
+	f.json("GET /v1/users/42", map[string]any{"id": 42, "username": "ada@example.com", "profileName": "Ada"})
+	if acc, err := s.Account(); err != nil || acc.Name != "Ada" {
+		t.Errorf("account %+v, %v", acc, err)
+	}
+	f.json("GET /v2/profiles/42", map[string]any{"name": "Ada Lovelace", "picture": "aa-bb"})
+	if acc, err := s.Account(); err != nil || acc.Name != "Ada Lovelace" || acc.ImageURL != "https://resources.tidal.com/images/aa/bb/210x210.jpg" {
+		t.Errorf("account %+v, %v", acc, err)
 	}
 }
 
@@ -379,6 +606,9 @@ func TestHomeAndMix(t *testing.T) {
 	b, err := s.Home()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if v := f.heads["GET /v2/home/feed/static"].Get("x-tidal-client-version"); v != clientVersion {
+		t.Errorf("x-tidal-client-version = %q", v)
 	}
 	if len(b.Sections) != 1 || b.Sections[0].Playlists[0].ID != "mix:m1" || len(b.Sections[0].Tracks) != 1 {
 		t.Fatalf("home %+v", b)

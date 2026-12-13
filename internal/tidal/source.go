@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"bitchord/internal/music"
@@ -21,11 +22,15 @@ import (
 
 // Source is Tidal, as a source of the app.
 type Source struct {
-	http          *http.Client
-	v1, v2, auth  string // the APIs' addresses, which tests point elsewhere
-	dir           string
-	openURL       func(string) error
-	poll, slowing time.Duration // the shortest wait between sign-in polls, and what slow_down adds
+	http            *http.Client
+	v1, v2, open    string // the APIs' addresses, which tests point elsewhere
+	auth            string
+	dir             string
+	openURL         func(string) error
+	poll, pollFloor time.Duration // the wait between sign-in polls when Tidal names none, and the least
+	slowing, settle time.Duration // what slow_down adds; how long an edit waits for Tidal to catch up
+	countryChecked  atomic.Bool
+	loopback        *loopback // serves the tracks Tidal sends in segments
 
 	renew sync.Mutex // held while a token is read or renewed
 	mu    sync.Mutex
@@ -35,6 +40,8 @@ type Source struct {
 
 	recent []music.Track
 	radios map[string]*radio
+	// entries are the rows of the playlists read, by playlist, for edits.
+	entries map[string][]entry
 	// favs are the IDs of the listener's favorites by kind (TRACK, ALBUM,
 	// ARTIST, PLAYLIST), read at favsAt.
 	favs   map[string]map[string]bool
@@ -53,11 +60,12 @@ type radio struct {
 func New(dir string, openURL func(string) error) (*Source, error) {
 	s := &Source{
 		http: &http.Client{Timeout: 30 * time.Second},
-		v1:   apiV1, v2: apiV2, auth: authAPI,
+		v1:   apiV1, v2: apiV2, open: openAPI, auth: authAPI,
 		dir: dir, openURL: openURL,
-		poll: time.Second, slowing: 5 * time.Second,
-		radios: map[string]*radio{},
+		poll: 5 * time.Second, pollFloor: time.Second, slowing: 5 * time.Second, settle: time.Second,
+		radios: map[string]*radio{}, entries: map[string][]entry{},
 	}
+	s.loopback = newLoopback(s)
 	s.load()
 	return s, nil
 }
@@ -108,6 +116,7 @@ func (s *Source) Info() music.Info {
 			{Builtin: "stations"},
 			{Builtin: "liked"},
 			{Builtin: "savedAlbums"},
+			{Title: "Artists", Page: followedPage, Icon: "artist"},
 		},
 	}
 }
@@ -187,7 +196,11 @@ func (s *Source) SignIn() (*music.Account, error) {
 		s.openURL(approve)
 	}
 
-	wait := max(time.Duration(dev.Interval)*time.Second, s.poll)
+	wait := s.poll
+	if dev.Interval > 0 {
+		wait = time.Duration(dev.Interval) * time.Second
+	}
+	wait = max(wait, s.pollFloor)
 	if dev.ExpiresIn <= 0 {
 		dev.ExpiresIn = 300
 	}
@@ -251,21 +264,10 @@ func (s *Source) start(tok tokenAnswer) error {
 	s.sess = &session{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken,
 		Expires: time.Now().Unix() + tok.ExpiresIn, UserID: string(user), Country: country}
 	s.favs, s.owner = nil, ""
+	clear(s.entries)
 	s.mu.Unlock()
-	// The session's country is where the listener is now, which decides
-	// what the catalog holds.
-	var cur struct {
-		CountryCode string `json:"countryCode"`
-	}
-	if s.get(s.v1+"/sessions", nil, &cur) == nil && cur.CountryCode != "" {
-		s.mu.Lock()
-		if s.sess != nil {
-			moved := *s.sess
-			moved.Country = cur.CountryCode
-			s.sess = &moved
-		}
-		s.mu.Unlock()
-	}
+	s.countryChecked.Store(true)
+	s.checkCountry()
 	s.save()
 	return nil
 }
@@ -273,32 +275,48 @@ func (s *Source) start(tok tokenAnswer) error {
 func (s *Source) SignOut() error {
 	s.mu.Lock()
 	s.sess, s.favs, s.owner = nil, nil, ""
+	clear(s.entries)
 	s.mu.Unlock()
 	s.save()
 	return nil
 }
 
+// Account names the listener as their public profile does, or as their
+// account does: never by its username, which is their email address.
 func (s *Source) Account() (*music.Account, error) {
 	user, err := s.user()
 	if err != nil {
 		return nil, nil
 	}
-	var u struct {
-		ID        id     `json:"id"`
-		Username  string `json:"username"`
-		FirstName string `json:"firstName"`
-		LastName  string `json:"lastName"`
-		Picture   string `json:"picture"`
+	var p struct {
+		Name    string `json:"name"`
+		Handle  string `json:"handle"`
+		Picture string `json:"picture"`
 	}
-	if err := s.get(s.v1+"/users/"+esc(user), nil, &u); err != nil {
-		if errors.Is(err, music.ErrSignIn) {
-			return nil, nil
-		}
-		return nil, err
+	err = s.get(s.v2+"/profiles/"+esc(user), nil, &p)
+	if errors.Is(err, music.ErrSignIn) {
+		return nil, nil
 	}
-	name := strings.TrimSpace(u.FirstName + " " + u.LastName)
+	name := strings.TrimSpace(p.Name)
+	if name == "" && p.Handle != "" {
+		name = "@" + p.Handle
+	}
 	if name == "" {
-		name = u.Username
+		var u struct {
+			ProfileName string `json:"profileName"`
+			FirstName   string `json:"firstName"`
+			LastName    string `json:"lastName"`
+		}
+		if err := s.get(s.v1+"/users/"+esc(user), nil, &u); err != nil {
+			if errors.Is(err, music.ErrSignIn) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		name = strings.TrimSpace(u.ProfileName)
+		if name == "" {
+			name = strings.TrimSpace(u.FirstName + " " + u.LastName)
+		}
 	}
 	if name == "" {
 		name = "Tidal"
@@ -306,7 +324,7 @@ func (s *Source) Account() (*music.Account, error) {
 	s.mu.Lock()
 	s.owner = name
 	s.mu.Unlock()
-	return &music.Account{ID: user, Name: name, ImageURL: image(u.Picture, 210, 210)}, nil
+	return &music.Account{ID: user, Name: name, ImageURL: image(p.Picture, 210, 210)}, nil
 }
 
 // Search
@@ -339,9 +357,13 @@ func (s *Source) Search(query string, kind music.SearchKind, offset int) (*music
 	res := &music.SearchResult{}
 	switch kind {
 	case music.SearchTracks:
-		res.Tracks = tracksOf(l.Items)
+		for _, t := range tracksOf(l.Items) {
+			if !t.Unavailable {
+				res.Tracks = append(res.Tracks, t)
+			}
+		}
 	case music.SearchAlbums:
-		res.Albums = albumsOf(l.Items)
+		res.Albums = distinct(releasesOf(l.Items))
 	case music.SearchArtists:
 		res.Artists = artistsOf(l.Items)
 	case music.SearchPlaylists:
@@ -400,20 +422,128 @@ func (s *Source) Home() (*music.Browse, error) {
 	return &music.Browse{Sections: secs}, nil
 }
 
-// Browse opens one of Tidal's pages, by its path, such as pages/explore.
+const (
+	followedPage = "followed"
+	explorePage  = "pages/explore"
+	genrePrefix  = "genre:"
+)
+
+// Browse opens one of Tidal's pages, by its path, such as pages/explore, a
+// genre's, or the artists the listener follows.
 func (s *Source) Browse(page string) (*music.Browse, error) {
-	if !strings.HasPrefix(page, pagesID) || strings.Contains(page, "..") || strings.ContainsAny(page, "?#") {
-		return nil, music.ErrUnsupported
-	}
 	user, err := s.user()
 	if err != nil {
 		return nil, err
+	}
+	switch {
+	case page == followedPage:
+		return s.followed()
+	case strings.HasPrefix(page, genrePrefix):
+		return s.genre(strings.TrimPrefix(page, genrePrefix))
+	case !strings.HasPrefix(page, pagesID) || strings.Contains(page, "..") || strings.ContainsAny(page, "?#"):
+		return nil, music.ErrUnsupported
 	}
 	var p wPage
 	if err := s.get(s.v1+"/"+page, url.Values{"deviceType": {"BROWSER"}}, &p); err != nil {
 		return nil, err
 	}
-	return &music.Browse{Title: p.Title, Sections: p.sections(user)}, nil
+	b := &music.Browse{Title: p.Title, Sections: p.sections(user)}
+	if page == explorePage {
+		if genres := s.genres(); len(genres.Links) > 0 {
+			b.Sections = append(b.Sections, genres)
+		}
+	}
+	return b, nil
+}
+
+// genres are Tidal's genres, each a link to its page.
+func (s *Source) genres() music.Section {
+	var list []struct {
+		Name  string `json:"name"`
+		Path  string `json:"path"`
+		Image string `json:"image"`
+	}
+	sec := music.Section{Title: "Genres"}
+	if s.get(s.v1+"/genres", nil, &list) != nil {
+		return sec
+	}
+	for _, g := range list {
+		if g.Name != "" && g.Path != "" {
+			sec.Links = append(sec.Links, music.Link{Title: g.Name, ImageURL: image(g.Image, 640, 426), Page: genrePrefix + g.Path})
+		}
+	}
+	return sec
+}
+
+// genre is a genre's page: its playlists, albums and tracks.
+func (s *Source) genre(path string) (*music.Browse, error) {
+	user, err := s.user()
+	if err != nil {
+		return nil, err
+	}
+	base := s.v1 + "/genres/" + esc(path)
+	b := &music.Browse{Title: path}
+	var about struct {
+		Name string `json:"name"`
+	}
+	if s.get(base, nil, &about) == nil && about.Name != "" {
+		b.Title = about.Name
+	}
+	got := false
+	for _, kind := range []string{"playlists", "albums", "tracks"} {
+		l, err := s.page(base+"/"+kind, nil, 0, 50)
+		if err != nil {
+			continue
+		}
+		got = true
+		var sec music.Section
+		switch kind {
+		case "playlists":
+			sec = music.Section{Title: "Playlists", Playlists: playlistsOf(l.Items, user)}
+		case "albums":
+			sec = music.Section{Title: "Albums", Albums: distinct(releasesOf(l.Items))}
+		case "tracks":
+			sec = music.Section{Title: "Tracks", Tracks: playable(tracksOf(l.Items))}
+		}
+		if len(sec.Playlists)+len(sec.Albums)+len(sec.Tracks) > 0 {
+			b.Sections = append(b.Sections, sec)
+		}
+	}
+	if !got {
+		return nil, music.ErrUnavailable
+	}
+	return b, nil
+}
+
+// followed is the page of the artists the listener follows.
+func (s *Source) followed() (*music.Browse, error) {
+	user, err := s.user()
+	if err != nil {
+		return nil, err
+	}
+	items, err := s.all(s.v1+"/users/"+esc(user)+"/favorites/artists",
+		url.Values{"order": {"DATE"}, "orderDirection": {"DESC"}}, 100, maxPages)
+	if err != nil {
+		return nil, err
+	}
+	artists := artistsOf(items)
+	for i := range artists {
+		artists[i].Following = true
+	}
+	return &music.Browse{Title: "Artists", Sections: []music.Section{
+		{Artists: artists, Empty: "No followed artists"},
+	}}, nil
+}
+
+// playable leaves out the tracks the listener can't play.
+func playable(tracks []music.Track) []music.Track {
+	var out []music.Track
+	for _, t := range tracks {
+		if !t.Unavailable {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func (s *Source) Album(albumID string) (*music.AlbumPage, error) {
@@ -424,7 +554,7 @@ func (s *Source) Album(albumID string) (*music.AlbumPage, error) {
 	if err := s.get(s.v1+"/albums/"+esc(albumID), nil, &a); err != nil {
 		return nil, err
 	}
-	items, err := s.all(s.v1+"/albums/"+esc(albumID)+"/tracks", nil, 100)
+	items, err := s.all(s.v1+"/albums/"+esc(albumID)+"/tracks", nil, 100, maxPages)
 	if err != nil {
 		return nil, err
 	}
@@ -438,6 +568,11 @@ func (s *Source) Album(albumID string) (*music.AlbumPage, error) {
 	return p, nil
 }
 
+// artistPages is how many pages of 100 an artist's page reads of each list.
+const artistPages = 10
+
+// Artist is an artist's page: the tracks they're credited on, most played
+// first, their albums, EPs and singles, and then what they appear on.
 func (s *Source) Artist(artistID string) (*music.ArtistPage, error) {
 	if _, err := s.user(); err != nil {
 		return nil, err
@@ -449,20 +584,37 @@ func (s *Source) Artist(artistID string) (*music.ArtistPage, error) {
 	}
 	p := &music.ArtistPage{Artist: artistOf(a)}
 	p.Artist.Following = s.favorite("ARTIST", artistID)
-	if top, err := s.page(base+"/toptracks", nil, 0, 20); err == nil {
-		p.Tracks = tracksOf(top.Items)
+	if items, err := s.all(base+"/toptracks", nil, 100, artistPages); err == nil {
+		all := tracksOf(items)
+		for _, t := range all {
+			for _, by := range t.Artists {
+				if by.ID == artistID {
+					p.Tracks = append(p.Tracks, t)
+					break
+				}
+			}
+		}
+		if len(p.Tracks) == 0 {
+			p.Tracks = all
+		}
 	}
-	seen := map[string]bool{}
+	var own []release
 	for _, filter := range []string{"", "EPSANDSINGLES"} {
 		q := url.Values{}
 		if filter != "" {
 			q.Set("filter", filter)
 		}
-		l, err := s.page(base+"/albums", q, 0, 50)
-		if err != nil {
-			continue
+		if items, err := s.all(base+"/albums", q, 100, artistPages); err == nil {
+			own = append(own, releasesOf(items)...)
 		}
-		for _, al := range albumsOf(l.Items) {
+	}
+	p.Albums = distinct(own)
+	seen := map[string]bool{}
+	for _, al := range p.Albums {
+		seen[al.ID] = true
+	}
+	if items, err := s.all(base+"/albums", url.Values{"filter": {"COMPILATIONS"}}, 100, artistPages); err == nil {
+		for _, al := range distinct(releasesOf(items)) {
 			if !seen[al.ID] {
 				seen[al.ID] = true
 				p.Albums = append(p.Albums, al)
@@ -493,14 +645,24 @@ func (s *Source) Playlist(playlistID string) (*music.Playlist, error) {
 	if !ok {
 		return nil, fmt.Errorf("tidal: unreadable playlist %s", playlistID)
 	}
-	items, err := s.all(s.v1+"/playlists/"+esc(playlistID)+"/items", nil, 100)
+	items, err := s.all(s.v1+"/playlists/"+esc(playlistID)+"/items", nil, 100, maxPages)
 	if err != nil {
 		return nil, err
 	}
 	p.Tracks = tracksOf(items)
 	p.TrackCount = len(p.Tracks)
+	if p.ImageURL == "" {
+		for _, t := range p.Tracks {
+			if t.Album.ImageURL != "" {
+				p.ImageURL = t.Album.ImageURL
+				break
+			}
+		}
+	}
 	s.credit(&p)
-	if !p.Mine {
+	if p.Mine {
+		s.keepEntries(playlistID, entriesOf(items))
+	} else {
 		p.Saved = s.favorite("PLAYLIST", playlistID)
 	}
 	return &p, nil
@@ -538,7 +700,7 @@ func (s *Source) Playlists() ([]music.Playlist, error) {
 		return nil, err
 	}
 	items, err := s.all(s.v1+"/users/"+esc(user)+"/playlistsAndFavoritePlaylists",
-		url.Values{"order": {"DATE"}, "orderDirection": {"DESC"}}, 50)
+		url.Values{"order": {"DATE"}, "orderDirection": {"DESC"}}, 50, maxPages)
 	if err != nil {
 		return nil, err
 	}

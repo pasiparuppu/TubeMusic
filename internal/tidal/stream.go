@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -11,9 +12,8 @@ import (
 	"bitchord/internal/music"
 )
 
-// levels are Tidal's audio qualities, best first. A track asked for at one
-// that Tidal serves only in a way the player can't read is asked for again
-// at the next.
+// levels are Tidal's audio qualities, best first. A track Tidal serves at
+// one in a way that can't be played here is asked for again at the next.
 var levels = []string{"HI_RES_LOSSLESS", "LOSSLESS", "HIGH", "LOW"}
 
 // asked is the level of Tidal's the app's quality setting asks for.
@@ -35,6 +35,8 @@ type playbackInfo struct {
 	AudioQuality       string  `json:"audioQuality"`
 	ManifestMimeType   string  `json:"manifestMimeType"`
 	Manifest           string  `json:"manifest"`
+	BitDepth           int     `json:"bitDepth"`
+	SampleRate         int     `json:"sampleRate"`
 	TrackReplayGain    float64 `json:"trackReplayGain"`
 	TrackPeakAmplitude float64 `json:"trackPeakAmplitude"`
 	AlbumReplayGain    float64 `json:"albumReplayGain"`
@@ -49,7 +51,7 @@ const (
 var (
 	// errEncrypted is a manifest of protected audio, which is never played.
 	errEncrypted = errors.New("encrypted")
-	// errUnreadable is a manifest the player can't play from, such as DASH's.
+	// errUnreadable is a manifest of audio the player can't decode.
 	errUnreadable = errors.New("unreadable")
 )
 
@@ -59,21 +61,28 @@ const (
 	reasonNoFormat  = "Tidal serves this song in no format that can be played here"
 )
 
+func (s *Source) playback(trackID, level string) (playbackInfo, error) {
+	var info playbackInfo
+	err := s.get(s.v1+"/tracks/"+esc(trackID)+"/playbackinfopostpaywall", url.Values{
+		"audioquality":      {level},
+		"playbackmode":      {"STREAM"},
+		"assetpresentation": {"FULL"},
+	}, &info)
+	return info, err
+}
+
 // Stream asks Tidal how to play the track at the quality asked for, and
-// takes what it grants: one unencrypted file the player reads. A level that
-// only comes as segments falls back to the next below it.
+// takes what it grants unencrypted: one file, or the segments of one, which
+// the source serves as one file itself. What can't be played here is asked
+// for again at the next level down.
 func (s *Source) Stream(trackID, quality string) (*music.Stream, error) {
 	from := slices.Index(levels, asked(quality))
+	tried, encrypted := 0, 0
 	for _, level := range levels[from:] {
-		var info playbackInfo
-		err := s.get(s.v1+"/tracks/"+esc(trackID)+"/playbackinfopostpaywall", url.Values{
-			"audioquality":      {level},
-			"playbackmode":      {"STREAM"},
-			"assetpresentation": {"FULL"},
-		}, &info)
+		info, err := s.playback(trackID, level)
 		if err != nil {
 			var ae *apiError
-			if errors.As(err, &ae) && ae.Status/100 == 4 {
+			if errors.As(err, &ae) && ae.Status/100 == 4 && ae.Status != http.StatusTooManyRequests {
 				return nil, music.Fail(music.ErrUnavailable, ae.Message)
 			}
 			return nil, err
@@ -81,25 +90,36 @@ func (s *Source) Stream(trackID, quality string) (*music.Stream, error) {
 		if info.AssetPresentation == "PREVIEW" {
 			return nil, music.Fail(music.ErrUnavailable, reasonPreview)
 		}
-		st, codec, err := readManifest(info.ManifestMimeType, info.Manifest)
+		tried++
+		m, err := readManifest(info.ManifestMimeType, info.Manifest)
 		if errors.Is(err, errEncrypted) {
-			return nil, music.Fail(music.ErrUnavailable, reasonEncrypted)
+			encrypted++
+			continue
 		}
 		if err != nil {
 			continue
 		}
-		st.Quality = granted(info.AudioQuality, codec)
+		st := &music.Stream{URL: m.url, Type: m.typ, Quality: granted(info.AudioQuality, m.codec)}
+		if m.url == "" {
+			st.URL, err = s.loopback.add(&segmented{track: trackID, level: level, codec: m.codec, init: m.init, media: m.media})
+			if err != nil {
+				return nil, err
+			}
+		}
 		st.Gain, st.Peak = info.TrackReplayGain, info.TrackPeakAmplitude
 		if st.Gain == 0 && st.Peak == 0 {
 			st.Gain, st.Peak = info.AlbumReplayGain, info.AlbumPeakAmplitude
 		}
 		return st, nil
 	}
+	if tried > 0 && encrypted == tried {
+		return nil, music.Fail(music.ErrUnavailable, reasonEncrypted)
+	}
 	return nil, music.Fail(music.ErrUnavailable, reasonNoFormat)
 }
 
 // granted is the app's name of the quality Tidal gave: lossless for what's
-// coded so, whatever level was asked for.
+// coded so, hi-res included, whatever level was asked for.
 func granted(level, codec string) string {
 	switch {
 	case codec == "flac" || codec == "alac":
@@ -110,12 +130,21 @@ func granted(level, codec string) string {
 	return "high"
 }
 
-// readManifest reads a manifest of Tidal's into the one file it names, and
-// how that's coded.
-func readManifest(mime, encoded string) (*music.Stream, string, error) {
+// manifest is where a track's audio is: one file, or an init segment and
+// media segments that make one.
+type manifest struct {
+	url   string
+	init  string
+	media []string
+	typ   string
+	codec string
+}
+
+// readManifest reads a manifest of Tidal's.
+func readManifest(mime, encoded string) (*manifest, error) {
 	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
 	if err != nil {
-		return nil, "", errUnreadable
+		return nil, errUnreadable
 	}
 	switch mime {
 	case btsManifest:
@@ -127,28 +156,32 @@ func readManifest(mime, encoded string) (*music.Stream, string, error) {
 			URLs           []string `json:"urls"`
 		}
 		if err := json.Unmarshal(data, &m); err != nil {
-			return nil, "", errUnreadable
+			return nil, errUnreadable
 		}
 		if m.EncryptionType != "" && m.EncryptionType != "NONE" || m.KeyID != "" {
-			return nil, "", errEncrypted
+			return nil, errEncrypted
 		}
 		typ := fileType(m.MimeType, m.Codecs)
 		if typ == "" || len(m.URLs) == 0 || m.URLs[0] == "" {
-			return nil, "", errUnreadable
+			return nil, errUnreadable
 		}
 		codec := strings.ToLower(m.Codecs)
 		if codec == "" && typ == "flac" {
 			codec = "flac"
 		}
-		return &music.Stream{URL: m.URLs[0], Type: typ}, codec, nil
+		return &manifest{url: m.URLs[0], typ: typ, codec: codec}, nil
 	case dashManifest:
 		text := string(data)
 		if strings.Contains(text, "ContentProtection") || strings.Contains(text, "cenc:") {
-			return nil, "", errEncrypted
+			return nil, errEncrypted
 		}
-		return nil, "", errUnreadable
+		m, err := readMPD(data)
+		if err != nil || m.codec == "" || fileType("audio/mp4", m.codec) != "m4a" {
+			return nil, errUnreadable
+		}
+		return m, nil
 	}
-	return nil, "", errUnreadable
+	return nil, errUnreadable
 }
 
 // fileType is the player's name of a file's format, or "" for one it can't

@@ -1,6 +1,7 @@
 package tidal
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 const (
 	apiV1   = "https://api.tidal.com/v1"
 	apiV2   = "https://api.tidal.com/v2"
+	openAPI = "https://openapi.tidal.com/v2"
 	authAPI = "https://auth.tidal.com/v1/oauth2"
 )
 
@@ -34,6 +36,9 @@ const (
 	linkHost = "link.tidal.com"
 	// refreshMargin renews a token this long before it runs out.
 	refreshMargin = 5 * time.Minute
+	// clientVersion is the version of Tidal's web player the calls say they
+	// come from, without which the v2 home feed answers nothing.
+	clientVersion = "2025.7.16"
 )
 
 // tokenTrouble are the subStatuses of a 401 that blame the token, rather
@@ -150,7 +155,7 @@ func (s *Source) refresh(old *session) (*session, error) {
 		return nil, err
 	}
 	if status/100 != 2 {
-		if refusals[oe.Error] || status == http.StatusUnauthorized {
+		if refusals[oe.Error] {
 			s.mu.Lock()
 			if s.sess == old {
 				s.sess = nil
@@ -176,6 +181,7 @@ type call struct {
 	url    string
 	query  url.Values
 	form   url.Values
+	json   any    // a JSON:API body, which the openapi takes
 	etag   string // sent as If-None-Match, which edits of a playlist need
 }
 
@@ -184,6 +190,9 @@ type call struct {
 func (s *Source) do(c call) (*http.Response, []byte, error) {
 	if c.method == "" {
 		c.method = http.MethodGet
+	}
+	if s.countryChecked.CompareAndSwap(false, true) {
+		s.checkCountry()
 	}
 	rejected, slowed := "", false
 	for {
@@ -201,14 +210,23 @@ func (s *Source) do(c call) (*http.Response, []byte, error) {
 		var body io.Reader
 		if c.form != nil {
 			body = strings.NewReader(c.form.Encode())
+		} else if c.json != nil {
+			data, err := json.Marshal(c.json)
+			if err != nil {
+				return nil, nil, err
+			}
+			body = bytes.NewReader(data)
 		}
 		req, err := http.NewRequest(c.method, c.url+"?"+q.Encode(), body)
 		if err != nil {
 			return nil, nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("x-tidal-client-version", clientVersion)
 		if c.form != nil {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		} else if c.json != nil {
+			req.Header.Set("Content-Type", "application/vnd.api+json")
 		}
 		if c.etag != "" {
 			req.Header.Set("If-None-Match", c.etag)
@@ -228,8 +246,14 @@ func (s *Source) do(c call) (*http.Response, []byte, error) {
 		var e struct {
 			SubStatus   int    `json:"subStatus"`
 			UserMessage string `json:"userMessage"`
+			Errors      []struct {
+				Detail string `json:"detail"`
+			} `json:"errors"` // the openapi's
 		}
 		json.Unmarshal(data, &e)
+		if e.UserMessage == "" && len(e.Errors) > 0 {
+			e.UserMessage = e.Errors[0].Detail
+		}
 		if res.StatusCode == http.StatusTooManyRequests && !slowed {
 			slowed = true
 			wait, _ := strconv.Atoi(res.Header.Get("Retry-After"))
@@ -282,22 +306,42 @@ func (s *Source) page(u string, q url.Values, offset, limit int) (list, error) {
 }
 
 // maxPages is how many pages a whole list follows.
-const maxPages = 20
+const maxPages = 200
 
-// all reads a whole list, a page of limit at a time.
-func (s *Source) all(u string, q url.Values, limit int) ([]json.RawMessage, error) {
+// all reads a whole list, a page of limit at a time, up to pages of them. It
+// goes on until the list's total: Tidal may answer a page short, leaving out
+// what isn't available in the listener's country, with more after it.
+func (s *Source) all(u string, q url.Values, limit, pages int) ([]json.RawMessage, error) {
 	var out []json.RawMessage
-	for p := 0; p < maxPages; p++ {
+	for p := 0; p < pages; p++ {
 		l, err := s.page(u, q, p*limit, limit)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, l.Items...)
-		if len(l.Items) == 0 || len(l.Items) < limit || l.Total > 0 && len(out) >= l.Total {
+		if l.Total > 0 && (p+1)*limit >= l.Total || l.Total <= 0 && len(l.Items) == 0 {
 			break
 		}
 	}
 	return out, nil
+}
+
+// checkCountry reads the country of a session kept from before, which is
+// where the listener is now and decides what the catalog holds.
+func (s *Source) checkCountry() {
+	var cur struct {
+		CountryCode string `json:"countryCode"`
+	}
+	if s.get(s.v1+"/sessions", nil, &cur) != nil || cur.CountryCode == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.sess != nil && s.sess.Country != cur.CountryCode {
+		moved := *s.sess
+		moved.Country = cur.CountryCode
+		s.sess = &moved
+	}
+	s.mu.Unlock()
 }
 
 func esc(s string) string { return url.PathEscape(s) }
