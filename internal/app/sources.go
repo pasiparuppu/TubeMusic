@@ -237,7 +237,8 @@ func (a *app) problem(lib *library, err error, msg string) string {
 		lib.needsSignIn = true
 		if !lib.askedSignIn {
 			lib.askedSignIn = true
-			a.promptSignIn(lib)
+			// Unasked for: the listener may be after another platform.
+			a.promptPlatformSignIn(lib)
 		}
 		return Tf("Sign in to %s to see this", lib.name())
 	case errors.Is(err, music.ErrSetup):

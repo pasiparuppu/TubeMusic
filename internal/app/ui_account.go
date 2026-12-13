@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"time"
@@ -29,10 +30,13 @@ type signInDialog struct {
 	open    bool
 	lib     *library
 	waiting bool
-	gen     int // counts the ones started, to tell the last
-	err     string
-	prompt  music.SignInPrompt // what the source wants shown
-	qr      *qr.Code           // prompt's QR, encoded
+	// choose lets the listener pick the platform they sign in to, lib
+	// first, rather than only lib.
+	choose bool
+	gen    int // counts the ones started, to tell the last
+	err    string
+	prompt music.SignInPrompt // what the source wants shown
+	qr     *qr.Code           // prompt's QR, encoded
 
 	// asked is when the dialog first showed this sign-in on its way, by the
 	// view's clock, and last is the error of the one before. Until it has
@@ -99,6 +103,45 @@ func (a *app) promptSignIn(lib *library) {
 	a.signIn = signInDialog{open: true, lib: lib, gen: a.signIn.gen + 1}
 }
 
+// promptPlatformSignIn asks the listener to sign in, offering lib first
+// but letting them pick any platform they can sign in to: where nothing in
+// particular was asked of lib, as when the app starts signed out.
+func (a *app) promptPlatformSignIn(lib *library) {
+	if len(a.signInChoices()) < 2 {
+		a.promptSignIn(lib)
+		return
+	}
+	a.showMain()
+	a.signIn = signInDialog{open: true, lib: lib, choose: true, gen: a.signIn.gen + 1}
+}
+
+// signInChoices are the platforms the listener can pick to sign in to:
+// those with accounts that are on, and the built-in services, off until
+// picked; not a plugin they turned off.
+func (a *app) signInChoices() []*library {
+	var libs []*library
+	for _, lib := range a.allLibs {
+		if lib.can("signIn") && (a.pluginEnabled(lib) || optInService(lib.id)) {
+			libs = append(libs, lib)
+		}
+	}
+	return libs
+}
+
+// pickSignIn makes lib the platform the dialog signs in to, turning it on
+// as it's signed in to.
+func (a *app) pickSignIn(lib *library) {
+	d := &a.signIn
+	if lib == d.lib || d.waiting {
+		return
+	}
+	if d.lib != nil {
+		a.closeSignInPage(d.lib.id)
+	}
+	d.lib, d.err, d.last = lib, "", ""
+	d.prompt, d.qr = music.SignInPrompt{}, nil
+}
+
 // startSignIn signs in to the source asked about, off the main thread: it
 // waits for the listener at the source. A sign-in that ends after they closed
 // the dialog still counts.
@@ -107,6 +150,10 @@ func (a *app) startSignIn() {
 	lib := d.lib
 	if lib == nil || d.waiting {
 		return
+	}
+	// A service picked in the dialog is off until now.
+	if !a.pluginEnabled(lib) {
+		a.setPluginEnabled(lib, true)
 	}
 	d.waiting, d.err, d.last = true, "", d.err
 	d.prompt, d.qr = music.SignInPrompt{}, nil
@@ -132,6 +179,15 @@ func (a *app) startSignIn() {
 				a.signIn.waiting = false
 			}
 			if err != nil {
+				// A server of their own wants its address first, which its
+				// card in the settings asks for.
+				if errors.Is(err, music.ErrSetup) {
+					if current {
+						a.signIn.open = false
+					}
+					a.actionFailed(lib, err, "")
+					return
+				}
 				log := err.Error()
 				if current {
 					a.signIn.err = log
@@ -213,8 +269,20 @@ func (a *app) signInDialog(c *ui.Context, p palette) {
 		// What it holds changes its height, and it follows at once: a spring
 		// moved it, and its text with it, by fractions of a pixel for as long
 		// as half a second after a sign-in failed.
-		contentDialog(c, backdrop, panel, p, Tf("Sign in to %s", name), func() {
-			ui.Text(c, text).FontSize(typeBody).LineHeight(20.0 / 14)
+		title := Tf("Sign in to %s", name)
+		if d.choose {
+			title = T("Choose Your Platform")
+		}
+		// Choosing, it says no more than the platform until there's
+		// something to say: what it waits for, or what went wrong.
+		said := !d.choose || waiting || d.err != "" || d.last != ""
+		contentDialog(c, backdrop, panel, p, title, func() {
+			if d.choose {
+				a.signInPlatform(c, p, waiting)
+			}
+			if said {
+				ui.Text(c, text).FontSize(typeBody).LineHeight(20.0 / 14)
+			}
 			if code := d.qr; code != nil && waiting && d.err == "" {
 				// On white whatever the appearance, for cameras to read it.
 				ui.Row(c).Justify(ui.Center).Margin(6, 0, 2, 0).Children(func() {
@@ -240,6 +308,32 @@ func (a *app) signInDialog(c *ui.Context, p palette) {
 				}
 			}
 		})
+	})
+}
+
+// signInPlatform is the dialog's choice of the platform to sign in to,
+// which holds while it waits there.
+func (a *app) signInPlatform(c *ui.Context, p palette, waiting bool) {
+	d := &a.signIn
+	choices := a.signInChoices()
+	names := make([]string, len(choices))
+	chosen := ""
+	for i, lib := range choices {
+		names[i] = lib.name()
+		if lib == d.lib {
+			chosen = names[i]
+		}
+	}
+	ui.Row(c).Children(func() {
+		combo := comboBox(c.Key("platform"), &chosen, names, p).Label(T("Platform")).Disabled(waiting)
+		if combo.Changed() {
+			for i, n := range names {
+				if n == chosen {
+					a.pickSignIn(choices[i])
+					break
+				}
+			}
+		}
 	})
 }
 
@@ -288,7 +382,7 @@ func (a *app) accountRow(c *ui.Context) {
 				ui.Text(c, label).FontSize(typeBody).FontWeight(weightRegular).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
 			})
 			if b.Clicked() {
-				a.promptSignIn(lib)
+				a.promptPlatformSignIn(lib)
 			}
 			return
 		}

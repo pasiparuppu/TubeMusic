@@ -453,12 +453,15 @@ var zhCN = map[string]string{
 	"Resume All":             "全部继续",
 	"Simultaneous Downloads": "同时下载",
 	// Where the player bar shows, off macOS.
-	"Player Position":                              "播放器位置",
-	"Where the player bar shows in the window":     "播放栏在窗口中显示的位置",
-	"Bottom":                                       "底部",
-	"Top":                                          "顶部",
-	"Theme and where the player shows":             "主题和播放器位置",
-	"Light, dark or as the system is":              "浅色、深色或跟随系统",
-	"Theme":                                        "主题",
-	"Use System Setting":                           "跟随系统",
+	"Player Position":                          "播放器位置",
+	"Where the player bar shows in the window": "播放栏在窗口中显示的位置",
+	"Bottom":                           "底部",
+	"Top":                              "顶部",
+	"Theme and where the player shows": "主题和播放器位置",
+	"Light, dark or as the system is":  "浅色、深色或跟随系统",
+	"Theme":                            "主题",
+	"Use System Setting":               "跟随系统",
+	// Signing in, to a platform the listener picks.
+	"Platform":             "平台",
+	"Choose Your Platform": "选择你的平台",
 }
