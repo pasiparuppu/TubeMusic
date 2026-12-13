@@ -105,7 +105,7 @@ type fakeSource struct {
 }
 
 func newFakeSource(id string) *fakeSource {
-	s := &fakeSource{info: music.Info{ID: id, Name: id, Playback: music.PlaybackStream}, caps: map[string]bool{}, vals: map[string]string{}}
+	s := &fakeSource{info: music.Info{ID: id, Name: id, Playback: music.PlaybackStream, Download: true}, caps: map[string]bool{}, vals: map[string]string{}}
 	for _, name := range capabilities {
 		s.caps[name] = true
 	}

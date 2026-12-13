@@ -166,6 +166,8 @@ The app translates the plugin's `name`, its settings' `label` and `help`, select
 
 With `"playback": "stream"`, the app plays what `stream` answers. With `"playback": "remote"`, the plugin makes the sound itself, or has another program do so, and the app calls the `remote` functions and polls `remoteState`.
 
+Download… in a song's menu saves a streamed song to a file, only for a plugin whose `plugin.json` has `"download": true`. Set it only when the service lets listeners keep copies of its songs, such as your own server or a store of DRM-free music. Without it the app plays the songs, and keeps them in its private cache to play again, but doesn't save them anywhere else. YouTube Music offers no Download for this reason.
+
 Throw an error with a `code` to say what's wrong: `signIn` prompts the listener to sign in, `setup` sends them to the plugin's settings, `unavailable` means this can't be played, and `unsupported` means the plugin doesn't do this. Any other error shows its message.
 
 ### Publishing a plugin

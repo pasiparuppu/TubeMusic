@@ -343,10 +343,15 @@ type SettingOption struct {
 
 // Info is how a source introduces itself.
 type Info struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	Version  string    `json:"version,omitempty"`
-	Playback Playback  `json:"playback"`
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Version  string   `json:"version,omitempty"`
+	Playback Playback `json:"playback"`
+	// Download says the service lets listeners keep copies of its songs, which
+	// Download… in a song's menu saves to a file. It's off unless the source
+	// says so: a streaming service's terms usually allow listening only, and
+	// the app doesn't save what a source hasn't said it may.
+	Download bool      `json:"download,omitempty"`
 	Settings []Setting `json:"settings,omitempty"`
 	// Navigation is the sidebar while the source is active, in this order. With
 	// none, the sidebar has an entry for each of the app's pages the source can do.

@@ -36,11 +36,15 @@ var saveSongAs = func(a *app, name string) string {
 
 // canDownload reports whether tr can be saved to a file of the listener's: a
 // song its source streams for the app to play, rather than one already on disk
-// or one that plays elsewhere.
+// or one that plays elsewhere, of a source that lets its songs be kept
+// (music.Info.Download).
 func (a *app) canDownload(tr *music.Track) bool {
 	lib := a.trackLib(tr)
-	return lib != nil && lib.id != local.ID && lib.can("stream") &&
-		lib.src.Info().Playback == music.PlaybackStream && !tr.Unavailable
+	if lib == nil || lib.id == local.ID || !lib.can("stream") || tr.Unavailable {
+		return false
+	}
+	info := lib.src.Info()
+	return info.Playback == music.PlaybackStream && info.Download
 }
 
 // maxDownloads is how many songs download at once with Simultaneous

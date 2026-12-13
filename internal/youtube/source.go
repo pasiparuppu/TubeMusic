@@ -106,6 +106,8 @@ func (s *Source) Info() music.Info {
 		ID:       SourceID,
 		Name:     "YouTube Music",
 		Playback: music.PlaybackStream,
+		// No Download: YouTube Music lets songs be kept only in its own app,
+		// with Premium.
 		Navigation: []music.NavItem{
 			{Builtin: "home"},
 			{Title: "Explore", Page: "explore", Icon: "star"},

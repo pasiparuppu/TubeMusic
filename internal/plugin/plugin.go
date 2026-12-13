@@ -3,6 +3,7 @@
 //
 //	{
 //	  "id": "example", "name": "Example", "main": "index.js", "playback": "stream",
+//	  "download": true,
 //	  "minAppVersion": "0.1.8",
 //	  "permissions": {"network": ["api.example.com"], "process": ["bin/helper-*", "ffmpeg"]}
 //	}

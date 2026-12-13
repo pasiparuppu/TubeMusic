@@ -176,6 +176,25 @@ func TestSongMenuDownloadsOnlyWhatStreams(t *testing.T) {
 	tt.CloseMenu()
 }
 
+// A streaming source that doesn't say its songs may be kept offers no
+// download: the app saves only what a source lets it.
+func TestSongMenuDownloadsOnlyWhatTheSourceAllows(t *testing.T) {
+	a := newTestApp()
+	fake(a).info.Download = false
+	a.playlists["42"] = &music.Playlist{ID: "42", Name: "飙升榜", Tracks: []music.Track{song("1", "宝船", "DOUDOU")}}
+	a.route = route{page: pagePlaylist, src: "fake", id: "42"}
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Frame()
+
+	if err := tt.RightClick("宝船"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("Download…"); err == nil {
+		t.Error("offered to download a song of a source that doesn't allow it")
+	}
+	tt.CloseMenu()
+}
+
 // Favourite in a song's menu likes it with its source, and then offers to
 // undo it.
 func TestSongMenuFavourites(t *testing.T) {
