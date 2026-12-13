@@ -452,4 +452,10 @@ var zhCN = map[string]string{
 	"Pause All":              "全部暂停",
 	"Resume All":             "全部继续",
 	"Simultaneous Downloads": "同时下载",
+	// Where the player bar shows, off macOS.
+	"Player Position":                              "播放器位置",
+	"Where the player bar shows in the window":     "播放栏在窗口中显示的位置",
+	"Bottom":                                       "底部",
+	"Top":                                          "顶部",
+	"Plugins, accounts and where the player shows": "插件、账户和播放器位置",
 }

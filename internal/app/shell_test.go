@@ -49,6 +49,9 @@ func TestShellFrames(t *testing.T) {
 			{"side-narrow", 1100, 800, func(a *app) { a.sidePane = sideLyrics }},
 			{"back", 1440, 900, func(a *app) { a.open(route{page: pageLiked}) }},
 			{"back-rail", 1100, 800, func(a *app) { a.open(route{page: pageLiked}) }},
+			{"bar-top", 1440, 900, func(a *app) { a.settings.PlayerAtTop = true }},
+			{"bar-top-side", 1100, 800, func(a *app) { a.settings.PlayerAtTop, a.sidePane = true, sideQueue }},
+			{"side-narrow-bottom", 1100, 800, func(a *app) { a.sidePane = sideQueue }},
 		} {
 			a := shellApp()
 			tt := ui.NewTester(a.view, shot.w, shot.h)

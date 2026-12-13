@@ -85,7 +85,12 @@ func (a *app) shell(c *ui.Context, npOpen, npSettled bool) {
 				a.sidePaneSplit(c)
 			})
 			// Over the page and the side pane alike, as the design's
-			// bar spans ContentSplitView.
+			// bar spans ContentSplitView. At the foot, the strip the
+			// window buttons sit in, which drags the window, takes the
+			// top.
+			if !a.barAtTop() {
+				a.pageTop(c)
+			}
 			a.transportBar(c)
 		})
 	})
@@ -222,8 +227,10 @@ func (a *app) sidePaneSplit(c *ui.Context) {
 		ui.Column(c.Key("side-pane-content")).Absolute().Top(0).Left(0).Bottom(0).Width(sidePaneWidth).
 			Material(paneAcrylic(p)).BorderWidth(0, 0, 0, 1).BorderColor(p.fluent.controlStroke).
 			AlignItems(ui.Stretch).Children(func() {
-			ui.Box(c).Height(transportBarHeight).Shrink(0)
+			top, bottom := a.insets(c)
+			ui.Box(c).Height(top).Shrink(0)
 			a.sidePaneView(c)
+			ui.Box(c).Height(bottom).Shrink(0)
 		})
 	})
 }

@@ -314,9 +314,14 @@ const pageGap = 12
 // bottom: pages pad their content by it, and scroll under the bars.
 func (a *app) insets(c *ui.Context) (top, bottom float32) {
 	if layered {
-		// Under the transport bar, across the top of the content: there
-		// is no bar at the foot.
-		return transportBarHeight, 0
+		if a.barAtTop() {
+			// Under the transport bar, across the top of the content:
+			// there is no bar at the foot.
+			return transportBarHeight, 0
+		}
+		// Under the strip the window buttons fill, and over the
+		// transport bar along the foot of the content.
+		return buttonsHeight, transportBarHeight
 	}
 	top = topBar(c)
 	if runtime.GOOS == "darwin" {
@@ -324,6 +329,13 @@ func (a *app) insets(c *ui.Context) (top, bottom float32) {
 		top += topEdgePad
 	}
 	return top, playerBarHeight
+}
+
+// barAtTop reports whether the transport bar runs across the top of the
+// content, as the listener may choose off macOS, rather than along its
+// foot, where it is by default.
+func (a *app) barAtTop() bool {
+	return layered && a.settings.PlayerAtTop
 }
 
 // topEdgePad is the room the edge over a page leaves below the strip, on

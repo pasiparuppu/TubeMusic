@@ -141,7 +141,12 @@ func (a *app) volumeButton(c *ui.Context, color ui.Color) {
 	ui.PopoverBase(c.Key("volume-popover"), b, &a.volumeOpen, func(panel ui.Element) {
 		// Placement Right centers it on the speaker, then it moves
 		// down by the offset, a little past the bar.
-		panel.AttachTo(b, ui.AnchorRight, ui.AnchorLeft).MarginStart(2).Top(16.5).Padding(3, 5, 3, 5).
+		// Along the foot of the window, it moves up by as much instead.
+		offset := float32(16.5)
+		if layered && !a.barAtTop() {
+			offset = -offset
+		}
+		panel.AttachTo(b, ui.AnchorRight, ui.AnchorLeft).MarginStart(2).Top(offset).Padding(3, 5, 3, 5).
 			Radius(radiusOverlay).Material(paneAcrylic(p)).Border(1, pop.edge).Shadow(0, 8, 16, 0, pop.shadow).
 			Label(T("Volume"))
 		ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
@@ -528,30 +533,40 @@ func (a *app) playerBar(c *ui.Context) {
 // window where nothing in it takes the pointer.
 func (a *app) transportBar(c *ui.Context) {
 	p := a.pal
-	ui.Box(c.Key("transport-bar")).Absolute().Top(0).Left(0).Right(0).Height(transportBarHeight).
-		Material(barAcrylic(p)).BorderWidth(0, 0, 1, 0).BorderColor(p.fluent.controlStroke).DragWindow().
-		Children(func() {
-			// The grid's columns, 3* (202 at least), 4* (324) and 3*, spaced
-			// 4, and 50 more for the last, which holds the toggles and the
-			// window buttons' room.
-			const last = 50 + 4
-			ui.Row(c).Fill().MinWidth(780).Gap(4).AlignItems(ui.Stretch).Children(func() {
-				ui.Row(c).Grow(3).Basis(0).MinWidth(202).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-					a.transportControls(c)
+	atTop := a.barAtTop()
+	bar := ui.Box(c.Key("transport-bar")).Absolute().Left(0).Right(0).Height(transportBarHeight).
+		Material(barAcrylic(p)).BorderColor(p.fluent.controlStroke).DragWindow()
+	if atTop {
+		bar.Top(0).BorderWidth(0, 0, 1, 0)
+	} else {
+		// Along the foot, its edge along its top.
+		bar.Bottom(0).BorderWidth(1, 0, 0, 0)
+	}
+	bar.Children(func() {
+		// The grid's columns, 3* (202 at least), 4* (324) and 3*, spaced
+		// 4, and 50 more for the last, which holds the toggles and the
+		// window buttons' room.
+		const last = 50 + 4
+		ui.Row(c).Fill().MinWidth(780).Gap(4).AlignItems(ui.Stretch).Children(func() {
+			ui.Row(c).Grow(3).Basis(0).MinWidth(202).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+				a.transportControls(c)
+			})
+			ui.Row(c).Grow(4).Basis(0).MinWidth(324).Justify(ui.Center).AlignItems(ui.Stretch).Children(func() {
+				a.lcd(c)
+			})
+			ui.Row(c).Grow(3).Basis(last).MinWidth(226 + last).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(2).Children(func() {
+					a.volumeButton(c, p.text)
+					a.sideToggles(c)
 				})
-				ui.Row(c).Grow(4).Basis(0).MinWidth(324).Justify(ui.Center).AlignItems(ui.Stretch).Children(func() {
-					a.lcd(c)
-				})
-				ui.Row(c).Grow(3).Basis(last).MinWidth(226 + last).AlignItems(ui.Center).Children(func() {
-					ui.Row(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(2).Children(func() {
-						a.volumeButton(c, p.text)
-						a.sideToggles(c)
-					})
-					// CaptionButtonsOcclusionBorder.
+				// CaptionButtonsOcclusionBorder, while the bar is
+				// under the window buttons.
+				if atTop {
 					ui.Box(c).Width(captionButtonsWidth).Shrink(0)
-				})
+				}
 			})
 		})
+	})
 }
 
 // chromeButton is a button as the design's chrome styles draw them

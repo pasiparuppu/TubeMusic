@@ -63,6 +63,9 @@ type settings struct {
 	// SimultaneousDownloads lets songs download several at once, rather than
 	// one at a time, as Activity's checkbox says.
 	SimultaneousDownloads bool `json:"simultaneousDownloads"`
+	// PlayerAtTop puts the player bar across the top of the content, off
+	// macOS; by default it runs along the foot of it.
+	PlayerAtTop bool `json:"playerAtTop"`
 
 	// Equaliser.
 	// EQOn turns the equaliser on. EQPreset is the preset it's set to: the

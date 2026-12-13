@@ -365,11 +365,20 @@ func settingsSwitch(c *ui.Context, on *bool, disabled bool, p palette) ui.Elemen
 	return sw
 }
 
+// generalBlurb says what the General page holds: off macOS, where the
+// player bar shows too.
+func (a *app) generalBlurb() string {
+	if layered {
+		return T("Plugins, accounts and where the player shows")
+	}
+	return T("Plugins, accounts and sign-in")
+}
+
 // settingsPages are the pages under the main one, those that apply here,
 // in the design's order: General, Playback, Files and Advanced.
 func (a *app) settingsPages(c *ui.Context, p palette) []settingsSubPage {
 	pages := []settingsSubPage{
-		{settingsGeneral, T("General"), T("Plugins, accounts and sign-in"), iconSettings, func() { a.generalPage(c, p) }},
+		{settingsGeneral, T("General"), a.generalBlurb(), iconSettings, func() { a.generalPage(c, p) }},
 		{settingsPlayback, T("Playback"), T("Loudness and audio quality"), iconVolume, func() { a.playbackPage(c, p) }},
 	}
 	if a.local != nil && a.libOf(local.ID) != nil {
@@ -392,6 +401,9 @@ func (a *app) generalPage(c *ui.Context, p palette) {
 			}
 		}
 	})
+	if layered {
+		a.playerBarRow(c, p)
+	}
 	if runtime.GOOS == "darwin" {
 		s := &a.settings
 		settingsPivot(c, func() {
@@ -412,6 +424,25 @@ func (a *app) generalPage(c *ui.Context, p palette) {
 			})
 		})
 	}
+}
+
+// playerBarRow chooses where the player bar runs, off macOS: along the foot
+// of the content, as it does by default, or across its top.
+func (a *app) playerBarRow(c *ui.Context, p palette) {
+	s := &a.settings
+	settingsPivot(c, func() {
+		settingsRow(c, p, T("Player Position"), T("Where the player bar shows in the window"), func() {
+			labels := []string{T("Bottom"), T("Top")}
+			at := 0
+			if s.PlayerAtTop {
+				at = 1
+			}
+			if i, ok := choice(c, "player-position", T("Player Position"), labels, at, p); ok {
+				s.PlayerAtTop = i == 1
+				a.changed()
+			}
+		})
+	})
 }
 
 // playbackPage is PlaybackSettingsPage: its Sound Check, evening out the
