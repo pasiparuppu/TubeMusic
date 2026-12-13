@@ -60,7 +60,7 @@ type Source struct {
 	mu           sync.Mutex
 	sess         *session
 	deviceID     string
-	redirectURI  string
+	redirectURI  string // where sign-in returns: defaultRedirectURI but in tests
 	displayName  string
 	discovered   *discovered
 	show         func(music.SignInPrompt)
@@ -110,13 +110,6 @@ func (s *Source) Info() music.Info {
 		Playback: music.PlaybackStream,
 		// Download is strictly false: decrypted audio is for in-memory playback only.
 		Download: false,
-		Settings: []music.Setting{
-			{
-				Key:   "redirectUri",
-				Label: "Redirect URI",
-				Help:  "Loopback OAuth redirect URI (default: " + defaultRedirectURI + ")",
-			},
-		},
 		Navigation: []music.NavItem{
 			{Builtin: "home"},
 			{Title: "Browse", Page: browsePage, Icon: "star"},
@@ -142,31 +135,11 @@ var can = map[string]bool{
 
 func (s *Source) Can(what string) bool { return can[what] }
 
-func (s *Source) Setting(key string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if key == "redirectUri" {
-		return s.redirectURI
-	}
-	return ""
-}
+// Spotify has no settings: it signs in with its own client ID, which
+// Spotify sends back only to defaultRedirectURI.
+func (s *Source) Setting(key string) string { return "" }
 
-func (s *Source) SetSetting(key, value string) error {
-	if key != "redirectUri" {
-		return nil
-	}
-	v := strings.TrimSpace(value)
-	if v != "" {
-		if _, _, err := parseLoopbackRedirect(v); err != nil {
-			return err
-		}
-	}
-	s.mu.Lock()
-	s.redirectURI = v
-	s.mu.Unlock()
-	s.saveState()
-	return nil
-}
+func (s *Source) SetSetting(key, value string) error { return nil }
 
 // OnSignInPrompt registers the UI callback invoked during OAuth sign-in.
 func (s *Source) OnSignInPrompt(show func(music.SignInPrompt)) {

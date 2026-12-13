@@ -789,9 +789,7 @@ func buildTrackProto(gid [16]byte, name string, durMs int32, albName string, alb
 
 func TestOAuthSignInRefreshAndPersistence(t *testing.T) {
 	f, s := newFakeSpotify(t, nil)
-	if err := s.SetSetting("redirectUri", "http://127.0.0.1:0/login"); err != nil {
-		t.Fatal(err)
-	}
+	s.redirectURI = "http://127.0.0.1:0/login"
 
 	var gotChallenge string
 	var gotVerifier string

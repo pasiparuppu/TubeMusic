@@ -65,10 +65,9 @@ type session struct {
 
 // persistedState is written to filepath.Join(dir, "session.json") with mode 0600.
 type persistedState struct {
-	Session     *session      `json:"session,omitempty"`
-	DeviceID    string        `json:"deviceId,omitempty"`
-	RedirectURI string        `json:"redirectUri,omitempty"`
-	Recent      []music.Track `json:"recent,omitempty"`
+	Session  *session      `json:"session,omitempty"`
+	DeviceID string        `json:"deviceId,omitempty"`
+	Recent   []music.Track `json:"recent,omitempty"`
 }
 
 type discoveredEndpoints struct {
@@ -125,9 +124,6 @@ func (s *Source) loadState() {
 	if st.DeviceID != "" {
 		s.deviceID = st.DeviceID
 	}
-	if st.RedirectURI != "" {
-		s.redirectURI = st.RedirectURI
-	}
 	if st.Session != nil && st.Session.Username != "" && st.Session.RefreshToken != "" &&
 		(st.Session.ClientID == "" || st.Session.ClientID == s.clientID) {
 		if st.Session.ClientID == "" {
@@ -155,9 +151,8 @@ func (s *Source) saveState() {
 		s.deviceID = randomUUID()
 	}
 	st := persistedState{
-		DeviceID:    s.deviceID,
-		RedirectURI: s.redirectURI,
-		Recent:      append([]music.Track(nil), s.recent...),
+		DeviceID: s.deviceID,
+		Recent:   append([]music.Track(nil), s.recent...),
 	}
 	if s.sess != nil {
 		cp := *s.sess
