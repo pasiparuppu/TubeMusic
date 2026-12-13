@@ -1,12 +1,14 @@
 # TubeMusic
 
-A native desktop music player written in Go with [MyGo](https://github.com/egoist/mygo), no WebView. It plays your local files, YouTube Music once you sign in with your Google account, and whatever else plugins bring: your own server, a streaming service, podcasts and radio.
+A native desktop music player written in Go with [MyGo](https://github.com/egoist/mygo), no WebView. It plays your local files, YouTube Music, your Jellyfin, Plex or Subsonic server, SoundCloud and Tidal, and whatever else plugins bring: a streaming service, podcasts and radio. The services besides YouTube Music are off until you turn them on in Settings › General.
 
 TubeMusic is an independent project. It isn't made, endorsed or supported by Google or YouTube.
 
 ## Features
 
 - YouTube Music built in: home, search, albums, artists, playlists (made, changed and saved), liked songs, radio and AutoPlay, lyrics
+- Your own server: Jellyfin, Plex, and Subsonic or OpenSubsonic (Navidrome, Gonic, Airsonic…)
+- SoundCloud and Tidal, with what each serves without DRM: protected tracks show as unavailable rather than being decrypted, and Tidal plays in full only with a subscription
 - Local files (MP3, FLAC, Ogg Vorbis, WAV, and ALAC, FLAC or AAC in .m4a and .aac) with tags, covers and `.lrc` lyrics
 - Playlists, liked songs, search, albums and artists
 - Now Playing with lyric stage styles, cover wall, queue, shuffle and repeat

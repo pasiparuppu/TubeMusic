@@ -22,6 +22,9 @@ type settings struct {
 	// DisabledPlugins are the IDs of the plugins turned off. All are on until
 	// then, the built-in one included.
 	DisabledPlugins []string `json:"disabledPlugins,omitempty"`
+	// EnabledServices are the IDs of the built-in services that are off
+	// until the listener turns them on, which they did (services.go).
+	EnabledServices []string `json:"enabledServices,omitempty"`
 	// PluginsChecked is when plugins were last checked for new versions, once a
 	// day, and PluginUpdates the versions found, by plugin.
 	PluginsChecked time.Time         `json:"pluginsChecked,omitzero"`

@@ -59,9 +59,9 @@ type app struct {
 	// dockMenu is what the Dock icon's menu shows (macOS), or nil before
 	// it's made.
 	dockMenu *dockMenuState
-	art   *artCache
-	pl    *player.Player
-	pal   palette
+	art      *artCache
+	pl       *player.Player
+	pal      palette
 
 	// libs are the sources, the built-in one first, and what the app has of
 	// each. The active one's is embedded: a.mine is what the active source
@@ -287,6 +287,8 @@ func (a *app) makeSources() {
 	if err == nil {
 		a.allLibs = []*library{newLibrary(yt), builtIn}
 	}
+	// The other services, off until the listener turns them on (services.go).
+	a.allLibs = append(a.allLibs, a.makeServices()...)
 	plugin.SetOpenURL(mygo.Shell.OpenExternal)
 	plugin.SetAppVersion(mygo.App.Version())
 	plugin.SetWebSignIn(a.webSignIn)
@@ -315,7 +317,7 @@ func (a *app) makeSources() {
 func (a *app) enabledChanged() {
 	a.libs = nil
 	for _, lib := range a.allLibs {
-		if !slices.Contains(a.settings.DisabledPlugins, lib.id) {
+		if a.settingsEnable(lib.id) {
 			a.libs = append(a.libs, lib)
 		}
 	}
@@ -333,18 +335,36 @@ func (a *app) enabledChanged() {
 	}
 }
 
+// settingsEnable reports whether the settings have the source of id on: a
+// service only once turned on (EnabledServices), any other until turned off.
+func (a *app) settingsEnable(id string) bool {
+	if optInService(id) {
+		return slices.Contains(a.settings.EnabledServices, id)
+	}
+	return !slices.Contains(a.settings.DisabledPlugins, id)
+}
+
 // setPluginEnabled turns a plugin on or off. Off, it stops, its pages go, and if
 // it's the one showing, the first one on takes over; its songs still queued say
 // they're gone. The last one on can't go.
 func (a *app) setPluginEnabled(lib *library, on bool) {
-	disabled := slices.DeleteFunc(slices.Clone(a.settings.DisabledPlugins), func(id string) bool { return id == lib.id })
-	if !on {
-		if len(a.libs) == 1 && a.libs[0] == lib {
-			return
-		}
-		disabled = append(disabled, lib.id)
+	if !on && len(a.libs) == 1 && a.libs[0] == lib {
+		return
 	}
-	a.settings.DisabledPlugins = disabled
+	not := func(id string) bool { return id == lib.id }
+	if optInService(lib.id) {
+		enabled := slices.DeleteFunc(slices.Clone(a.settings.EnabledServices), not)
+		if on {
+			enabled = append(enabled, lib.id)
+		}
+		a.settings.EnabledServices = enabled
+	} else {
+		disabled := slices.DeleteFunc(slices.Clone(a.settings.DisabledPlugins), not)
+		if !on {
+			disabled = append(disabled, lib.id)
+		}
+		a.settings.DisabledPlugins = disabled
+	}
 	a.enabledChanged()
 	if !on {
 		if a.library == lib {
