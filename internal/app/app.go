@@ -53,6 +53,9 @@ type app struct {
 	win   *mygo.Window
 	notch *notch
 	tray  *mygo.Tray // the icon in the menu bar or notification area, while it shows
+	// thumbBar is the buttons under the main window's taskbar thumbnail
+	// (Windows), or nil.
+	thumbBar *thumbBar
 	art   *artCache
 	pl    *player.Player
 	pal   palette
@@ -400,7 +403,10 @@ func Run() error {
 		a.pl.Quality = func() string { return a.settings.Quality }
 		a.pl.Normalize = func() bool { return a.settings.Normalize }
 		a.pl.Cache = newSongCache(a.settings.CacheMB)
-		a.pl.Changed = a.keepSession
+		a.pl.Changed = func() {
+			a.keepSession()
+			a.syncThumbBar()
+		}
 		a.volume = a.settings.Volume
 		a.pl.SetVolume(a.volume)
 		// Equaliser.
@@ -442,6 +448,7 @@ func Run() error {
 		// Shown or switched to a while after, it shows what's new.
 		a.win.OnFocus(a.freshenHome)
 		a.applyTray()
+		a.setupThumbBar()
 		for _, link := range a.links {
 			a.openLink(link)
 		}
