@@ -56,6 +56,9 @@ type app struct {
 	// thumbBar is the buttons under the main window's taskbar thumbnail
 	// (Windows), or nil.
 	thumbBar *thumbBar
+	// dockMenu is what the Dock icon's menu shows (macOS), or nil before
+	// it's made.
+	dockMenu *dockMenuState
 	art   *artCache
 	pl    *player.Player
 	pal   palette
@@ -243,6 +246,7 @@ func (a *app) redraw() {
 	if a.activityWin != nil {
 		a.activityWin.Invalidate()
 	}
+	a.syncDockMenu()
 }
 
 // shotHook, when set, drives the app to check its design.
@@ -449,6 +453,7 @@ func Run() error {
 		a.win.OnFocus(a.freshenHome)
 		a.applyTray()
 		a.setupThumbBar()
+		a.syncDockMenu()
 		for _, link := range a.links {
 			a.openLink(link)
 		}

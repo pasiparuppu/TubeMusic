@@ -70,6 +70,7 @@ func (a *app) setLanguage(code string) {
 	if a.win != nil {
 		a.setMenu()
 		a.refreshTray()
+		a.refreshDockMenu()
 	}
 	if lib := a.libOf(local.ID); lib != nil {
 		a.libraryChanged(lib)
