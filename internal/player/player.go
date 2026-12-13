@@ -98,7 +98,8 @@ type Player struct {
 	volumeAsked  int
 	volumeQueued bool
 
-	recorded string // the track last told its source it played
+	recorded  string // the track last told its source it played
+	scrobbled bool   // the current track was counted as heard, this time
 
 	// The queue as the listener edits it: see queue.go.
 	added   map[int]bool  // the queue's songs added to play next, still to play
@@ -168,7 +169,10 @@ func (p *Player) announce(t *music.Track, artwork []byte) {
 }
 
 func (p *Player) ended() {
+	p.scrobble()
 	if p.repeat == RepeatOne {
+		// Heard again from the start, it counts again.
+		p.scrobbled = false
 		p.out.Seek(0)
 		p.out.Play()
 		return
@@ -641,6 +645,7 @@ func (p *Player) Levels() ([Bands]float32, bool) {
 }
 
 func (p *Player) stop() {
+	p.scrobble()
 	if out := p.out; out != nil {
 		// Paused first, it fades out over a few milliseconds, rather than
 		// stopping with a click.
@@ -692,11 +697,37 @@ func (p *Player) record() {
 	if key == p.recorded {
 		return
 	}
-	p.recorded = key
+	p.recorded, p.scrobbled = key, false
 	t := *p.track
 	p.remember(t)
 	if src, ok := p.sourceOf(p.track).(music.Recorder); ok {
 		go src.Played(t)
+	}
+}
+
+// heardEnough reports whether position into a track of length counts as a
+// listen: half of it or four minutes, of a track over 30 seconds, as Last.fm
+// counts. Of a track of no known length, four minutes.
+func heardEnough(position, length time.Duration) bool {
+	const most, shortest = 4 * time.Minute, 30 * time.Second
+	if length <= 0 {
+		return position >= most
+	}
+	return length > shortest && position >= min(length/2, most)
+}
+
+// scrobble tells the source of the track playing, if it counts listens, that
+// it was heard, once it was heard enough, once for each time it's played.
+func (p *Player) scrobble() {
+	if p.track == nil || p.scrobbled || p.recorded != p.track.Source+"\x00"+p.track.ID {
+		return
+	}
+	if !heardEnough(p.Position(), p.track.Length()) {
+		return
+	}
+	p.scrobbled = true
+	if src, ok := p.sourceOf(p.track).(music.Scrobbler); ok {
+		go src.Scrobble(*p.track)
 	}
 }
 

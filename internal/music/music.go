@@ -425,6 +425,15 @@ type Recorder interface {
 	Played(track Track)
 }
 
+// A Scrobbler is a source that counts listens: Scrobble says the listener
+// heard enough of a track for it to count, half of it or four minutes, as
+// Last.fm counts, once for each time it's played. Played comes as a track
+// starts, so a source counting plays, or passing them on to Last.fm, does it
+// here rather than there.
+type Scrobbler interface {
+	Scrobble(track Track)
+}
+
 // Source is where music comes from. Everything but Info and Can may take a
 // while and is called off the main thread. A source that doesn't do something
 // answers ErrUnsupported, and Can says so beforehand for the views to leave it
