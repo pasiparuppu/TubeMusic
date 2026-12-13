@@ -11,7 +11,7 @@ export default ({ command }: { command: string }) => ({
   name: "TubeMusic",
   identifier: "io.github.pasiparuppu.tubemusic",
   slug: "tubemusic",
-  version: "0.1.0",
+  version: "0.2.0",
   out: "build",
   urlSchemes: [command === "dev" ? "mygo-music-dev" : "mygo-music"],
   // resources/icon.png is the icon everywhere; macOS 26 and later prefer
