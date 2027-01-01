@@ -730,6 +730,57 @@ func TestSearch(t *testing.T) {
 	}
 }
 
+// Suggest finds matching artists, albums, songs and playlists from the local
+// library, ranking prefix matches first, deduplicating names and capping the
+// list.
+func TestSuggest(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "a.mp3"), mp3With(t, [2]string{"TIT2", "Blue Moon"}, [2]string{"TPE1", "Frank"}, [2]string{"TALB", "Night"}))
+	write(t, filepath.Join(dir, "b.mp3"), mp3With(t, [2]string{"TIT2", "Moonlight"}, [2]string{"TPE1", "Frank"}, [2]string{"TALB", "Moonlight"}))
+	write(t, filepath.Join(dir, "c.mp3"), mp3With(t, [2]string{"TIT2", "Blue Sky"}, [2]string{"TPE1", "Ella"}, [2]string{"TALB", "Day"}))
+	s := scanned(t, dir)
+	s.CreatePlaylist("Road Trip")
+	s.CreatePlaylist("Blue Chill")
+
+	if !s.Can("suggest") {
+		t.Fatal("local source does not advertise suggest")
+	}
+	if got, err := s.Suggest("   "); err != nil || len(got) != 0 {
+		t.Fatalf("blank query: %q, %v", got, err)
+	}
+	// Prefix match ("Moonlight") comes before substring match ("Blue Moon"),
+	// and album + track with the same name are listed once.
+	if got, err := s.Suggest("moon"); err != nil || !slices.Equal(got, []string{"Moonlight", "Blue Moon"}) {
+		t.Errorf("moon: %q, %v", got, err)
+	}
+	// Tracks and playlists starting with the query.
+	if got, err := s.Suggest("blu"); err != nil || !slices.Equal(got, []string{"Blue Moon", "Blue Sky", "Blue Chill"}) {
+		t.Errorf("blu: %q, %v", got, err)
+	}
+	// Artist prefix comes before cross-field song matches by that artist.
+	if got, err := s.Suggest("frank"); err != nil || !slices.Equal(got, []string{"Frank", "Blue Moon", "Moonlight"}) {
+		t.Errorf("frank: %q, %v", got, err)
+	}
+	// Multi-word query across artist and song title.
+	if got, err := s.Suggest("frank moon"); err != nil || !slices.Equal(got, []string{"Blue Moon", "Moonlight"}) {
+		t.Errorf("frank moon: %q, %v", got, err)
+	}
+	// Playlist name match.
+	if got, err := s.Suggest("road"); err != nil || !slices.Equal(got, []string{"Road Trip"}) {
+		t.Errorf("road: %q, %v", got, err)
+	}
+	// Capped at maxSuggestions.
+	many := t.TempDir()
+	audio := fixture(t, "seek.mp3")[:256]
+	for i := range 15 {
+		write(t, filepath.Join(many, fmt.Sprintf("Track %02d.mp3", i)), audio)
+	}
+	ms := scanned(t, many)
+	if got, err := ms.Suggest("track"); err != nil || len(got) != maxSuggestions {
+		t.Errorf("cap: len %d (%q), %v", len(got), got, err)
+	}
+}
+
 // Results and likes come a page at a time, saying whether more follow.
 func TestSearchPages(t *testing.T) {
 	dir := t.TempDir()

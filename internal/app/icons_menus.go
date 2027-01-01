@@ -57,6 +57,8 @@ var (
 	iconMenuMoveDown = strokeIcon(`<path d="M12 3.95v16.1"/><path d="m5.5 13.55 6.5 6.5 6.5-6.5"/>`)
 	// iconMenuRetry is arrow.clockwise: an activity's Resume and Retry.
 	iconMenuRetry = strokeIcon(`<path d="M17.34 8.56A7.55 7.55 0 1 1 12 6.35"/><path d="m8.2 2.55 3.8 3.8-3.8 3.8"/>`)
+	// iconSort is arrow.up.arrow.down: sorting a list.
+	iconSort = strokeIcon(`<path d="M7.5 19.6V4.4"/><path d="m3.6 8.3 3.9-3.9 3.9 3.9"/><path d="M16.5 4.4v15.2"/><path d="m12.6 15.7 3.9 3.9 3.9-3.9"/>`)
 )
 
 // menuIconsMade are the menu icons made of the icons above, each once, as

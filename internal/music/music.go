@@ -51,6 +51,8 @@ type Track struct {
 	Unavailable bool `json:"unavailable,omitempty"`
 	// Explicit says its words are explicit, for a source that knows.
 	Explicit bool `json:"explicit,omitempty"`
+	// Plays is how many times the track has been played, for a source that gives it.
+	Plays int64 `json:"plays,omitempty"`
 
 	// An episode of a podcast is a track like any other, that says which show
 	// it's of, what it's about and when it came out, as the source has it.

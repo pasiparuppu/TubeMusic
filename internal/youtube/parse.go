@@ -1,8 +1,10 @@
 package youtube
 
 import (
+	"math"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -78,7 +80,33 @@ var typeWords = map[string]bool{
 	"artist": true, "playlist": true, "podcast": true, "episode": true, "profile": true,
 }
 
-var tally = regexp.MustCompile(`(?i)^[\d.,]+\s*[KMB]?\s+(plays|views|subscribers|monthly audience|songs|tracks)`)
+var tally = regexp.MustCompile(`(?i)^[\d.,]+\s*[KMBT]?\s+(plays?|views?|subscribers?|monthly audience|songs?|tracks?)`)
+
+var playsText = regexp.MustCompile(`(?i)^([\d,]+(?:\.\d+)?)\s*([KMBT])?\s+(?:plays?|views?)$`)
+
+// parsePlays turns a play count such as "1.2B plays", "56M plays",
+// "349K plays" or "1,234 plays" into a count.
+func parsePlays(s string) int64 {
+	m := playsText.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return 0
+	}
+	v, err := strconv.ParseFloat(strings.ReplaceAll(m[1], ",", ""), 64)
+	if err != nil || v <= 0 {
+		return 0
+	}
+	switch strings.ToUpper(m[2]) {
+	case "K":
+		v *= 1e3
+	case "M":
+		v *= 1e6
+	case "B":
+		v *= 1e9
+	case "T":
+		v *= 1e12
+	}
+	return int64(math.Round(v))
+}
 
 // credits reads the artists and the album a set of runs links to.
 func credits(runs []node) (artists []music.Artist, album music.Album) {
@@ -191,7 +219,8 @@ func listItem(r node) (item, bool) {
 		return item{}, false
 	}
 	var allRuns []node
-	for i := range r.get("flexColumns").list() {
+	cols := r.get("flexColumns").list()
+	for i := range cols {
 		allRuns = append(allRuns, flexRuns(r, i)...)
 	}
 	artists, album := credits(allRuns)
@@ -200,6 +229,14 @@ func listItem(r node) (item, bool) {
 	}
 	t := music.Track{ID: videoID, Source: SourceID, Name: title, Artists: artists, Album: album}
 	t.Album.ImageURL = image
+	for i := 1; i < len(cols) && t.Plays == 0; i++ {
+		for _, p := range subtitleParts(flexRuns(r, i)) {
+			if n := parsePlays(p); n > 0 {
+				t.Plays = n
+				break
+			}
+		}
+	}
 	if len(parts) > 0 {
 		t.Duration = parseDuration(parts[len(parts)-1])
 	}
@@ -283,6 +320,12 @@ func twoRowItem(r node) (item, bool) {
 	}
 	t := music.Track{ID: videoID, Source: SourceID, Name: title, Artists: artists, Album: album}
 	t.Album.ImageURL = image
+	for _, p := range parts {
+		if n := parsePlays(p); n > 0 {
+			t.Plays = n
+			break
+		}
+	}
 	t.Explicit = explicit(r.get("subtitleBadges"))
 	video := thumbs.thumbIsWide() || strings.Contains(r.get("aspectRatio").str(), "16_9")
 	return item{track: &t, video: video}, true
@@ -619,17 +662,45 @@ func queueRows(root node) []music.Track {
 	return out
 }
 
-// suggestions reads the queries a typeahead suggests.
+// suggestions reads the queries a typeahead suggests: matching search history
+// and query completions, in the order YouTube returned them, without
+// duplicates.
 func suggestions(root node) []string {
 	var out []string
-	for _, s := range root.collect("searchSuggestionRenderer") {
-		q := s.get("navigationEndpoint", "searchEndpoint", "query").str()
-		if q == "" {
-			q = s.get("suggestion").runs()
-		}
-		if q != "" {
-			out = append(out, q)
+	seen := map[string]bool{}
+	var walk func(v any)
+	walk = func(v any) {
+		switch c := v.(type) {
+		case map[string]any:
+			for _, key := range []string{"historySuggestionRenderer", "searchSuggestionRenderer"} {
+				if hit, ok := c[key]; ok {
+					s := node{hit}
+					q := s.get("navigationEndpoint", "searchEndpoint", "query").str()
+					if q == "" {
+						q = s.get("suggestion").runs()
+					}
+					if q != "" && !seen[q] {
+						seen[q] = true
+						out = append(out, q)
+					}
+				}
+			}
+			ks := make([]string, 0, len(c))
+			for k := range c {
+				if k != "historySuggestionRenderer" && k != "searchSuggestionRenderer" {
+					ks = append(ks, k)
+				}
+			}
+			sort.Strings(ks)
+			for _, k := range ks {
+				walk(c[k])
+			}
+		case []any:
+			for _, child := range c {
+				walk(child)
+			}
 		}
 	}
+	walk(root.v)
 	return out
 }

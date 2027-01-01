@@ -141,7 +141,7 @@ func (a *app) trackSkeletonWith(c *ui.Context, s shimmer, covers bool, header, o
 	top, bottom := a.insets(c)
 	g := a.gutter(c)
 	l, r := trackRowPad(g)
-	cols := a.trackCols(c, covers)
+	cols := a.trackCols(c, covers, false, covers && overlay == nil)
 	rowH := float32(46)
 	if covers {
 		rowH = 56
@@ -154,7 +154,7 @@ func (a *app) trackSkeletonWith(c *ui.Context, s shimmer, covers bool, header, o
 				header(c)
 				// A search's songs have no headings.
 				if covers && overlay == nil {
-					a.trackHeadings(c, cols)
+					a.trackHeadings(c, cols, nil)
 				}
 			})
 			for i := range max(8, int(h/rowH)) {

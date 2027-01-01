@@ -74,27 +74,36 @@ func (a *app) albumPage(c *ui.Context) {
 		a.trackSkeleton(c, s, false, func(c *ui.Context) { a.detailHeaderSkeleton(c, s, false) })
 		return
 	}
-	a.listTracks(c, trackListOpts{tracks: d.album.Tracks, by: artistNames(d.album.Album.Artists), header: func(c *ui.Context) { a.albumHeader(c, d) }})
+	key := sortKey{route: a.route}
+	curSort := a.sortFor(a.route, "")
+	tracks := sortedTracks(d.album.Tracks, curSort)
+	a.listTracks(c, trackListOpts{
+		tracks: tracks,
+		by:     artistNames(d.album.Album.Artists),
+		header: func(c *ui.Context) { a.albumHeader(c, d, tracks, curSort, &key) },
+	})
 }
 
 // albumHeader heads an album's page: its cover, its name, its artists, each a
 // link to their page, when it came out, and Save.
-func (a *app) albumHeader(c *ui.Context, d *albumData) {
+func (a *app) albumHeader(c *ui.Context, d *albumData, tracks []music.Track, curSort sortSpec, key *sortKey) {
 	p := a.pal
 	al := &d.album.Album
-	tracks := d.album.Tracks
 	var meta []string
 	if al.Released != "" {
 		meta = append(meta, al.Released)
 	}
 	meta = append(meta, i18n.Songs(len(tracks)))
 	h := detail{
-		art:    a.coverArt(al.ImageURL),
-		kind:   T("Album"),
-		title:  al.Name,
-		meta:   strings.Join(meta, " · "),
-		tracks: tracks,
-		link:   al.URL,
+		art:         a.coverArt(al.ImageURL),
+		kind:        T("Album"),
+		title:       al.Name,
+		meta:        strings.Join(meta, " · "),
+		tracks:      tracks,
+		jumpTargets: trackLetterTargets(tracks, curSort, 1),
+		sortKey:     key,
+		sortFields:  trackSortFields(tracks, false),
+		link:        al.URL,
 	}
 	if len(al.Artists) > 0 {
 		h.by = func(c *ui.Context) {
@@ -180,9 +189,28 @@ func (a *app) loadSavedAlbums(lib *library) {
 // savedAlbumsPage lists the albums the listener saved.
 func (a *app) savedAlbumsPage(c *ui.Context) {
 	lib := a.library
+	key := sortKey{route: a.route}
+	curSort := a.sortFor(a.route, "")
+	albums := sortedAlbums(lib.savedAlbums, curSort)
+	jumpTargets := buildLetterTargets(len(albums), func(i int) string {
+		if curSort.by == sortArtist {
+			return artistNames(albums[i].Artists)
+		}
+		return albums[i].Name
+	}, func(i int) int { return i })
+	var accessory func()
+	if len(albums) > 1 {
+		fields := []sortField{sortTitle, sortArtist, sortReleased}
+		accessory = func() {
+			if len(jumpTargets) > 0 {
+				a.jumpPill(c.Key("jump"), jumpTargets, func(i int) { a.scrollToGridRow(c, i, false) })
+			}
+			a.sortPill(c.Key("sort"), key, fields)
+		}
+	}
 	a.scrollPage(c, func() {
-		a.pageTitle(c, a.builtinTitle("savedAlbums"), nil)
-		ui.Box(c).Margin(12, 0, 0, 0).Children(func() { a.albumGrid(c, lib.savedAlbums) })
+		a.pageTitle(c, a.builtinTitle("savedAlbums"), accessory)
+		ui.Box(c).Margin(12, 0, 0, 0).Children(func() { a.albumGrid(c, albums) })
 		a.pageFoot(c, &lib.savedAlbumsPaged, func() { a.loadSavedAlbums(lib) })
 		if lib.savedAlbumsPaged.loaded && len(lib.savedAlbums) == 0 {
 			a.empty(c, T("Albums you save will show here"))

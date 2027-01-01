@@ -138,6 +138,7 @@ func (a *app) openMiniPlayer() {
 		})
 	}
 	a.fitMini()
+	a.saveWindowState()
 	a.miniWin.Show()
 	a.miniWin.Focus()
 	a.win.Hide()

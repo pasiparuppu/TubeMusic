@@ -293,7 +293,18 @@ func (s *Source) setToken(key string, offset int, token string) {
 }
 
 func (s *Source) Suggest(query string) ([]string, error) {
-	root, err := s.client.post(request{endpoint: "music/get_search_suggestions", body: map[string]any{"input": query}})
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, nil
+	}
+	if s.client.SignedIn() {
+		if root, err := s.client.post(request{endpoint: "music/get_search_suggestions", body: map[string]any{"input": query}}); err == nil {
+			if out := suggestions(root); len(out) > 0 {
+				return out, nil
+			}
+		}
+	}
+	root, err := s.client.post(request{endpoint: "music/get_search_suggestions", body: map[string]any{"input": query}, anonymous: true})
 	if err != nil {
 		return nil, err
 	}

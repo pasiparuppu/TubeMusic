@@ -162,14 +162,71 @@ func (a *app) searchPage(c *ui.Context) {
 	if d.page.loaded && r.kind == music.SearchTracks {
 		status = i18n.Songs(len(d.res.Tracks))
 	}
-	bar := func(c *ui.Context) { a.searchBar(c, status) }
+	key := sortKey{route: r}
+	curSort := a.sortFor(r, "")
+	var sortFields []sortField
+	var jumpTargets map[string]int
+	var jumpFn func(int)
+	var tracks []music.Track
+	var albums []music.Album
+	var artists []music.Artist
+	var playlists []music.Playlist
+	switch r.kind {
+	case music.SearchTracks:
+		tracks = sortedTracks(d.res.Tracks, curSort)
+		if len(tracks) > 1 {
+			sortFields = trackSortFields(tracks, true)
+			jumpTargets = trackLetterTargets(tracks, curSort, 1)
+			jumpFn = a.scrollToListRow
+		}
+	case music.SearchAlbums:
+		albums = sortedAlbums(d.res.Albums, curSort)
+		if len(albums) > 1 {
+			sortFields = []sortField{sortTitle, sortArtist, sortReleased}
+			jumpTargets = buildLetterTargets(len(albums), func(i int) string {
+				if curSort.by == sortArtist {
+					return artistNames(albums[i].Artists)
+				}
+				return albums[i].Name
+			}, func(i int) int { return i })
+			jumpFn = func(i int) { a.scrollToGridRow(c, i, false) }
+		}
+	case music.SearchArtists:
+		artists = sortedArtists(d.res.Artists, curSort)
+		if len(artists) > 1 {
+			sortFields = []sortField{sortTitle}
+			jumpTargets = buildLetterTargets(len(artists), func(i int) string { return artists[i].Name }, func(i int) int { return i })
+			jumpFn = func(i int) { a.scrollToGridRow(c, i, true) }
+		}
+	case music.SearchPlaylists:
+		playlists = sortedPlaylists(d.res.Playlists, curSort)
+		if len(playlists) > 1 {
+			sortFields = []sortField{sortTitle, sortTrackCount}
+			jumpTargets = buildLetterTargets(len(playlists), func(i int) string { return playlists[i].Name }, func(i int) int { return i })
+			jumpFn = func(i int) { a.scrollToGridRow(c, i, false) }
+		}
+	}
+	var sortControl func(c *ui.Context)
+	if len(sortFields) > 0 || len(jumpTargets) > 0 {
+		sortControl = func(c *ui.Context) {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				if len(jumpTargets) > 0 {
+					a.jumpPill(c.Key("jump"), jumpTargets, jumpFn)
+				}
+				if len(sortFields) > 0 {
+					a.sortPill(c.Key("sort"), key, sortFields)
+				}
+			})
+		}
+	}
+	bar := func(c *ui.Context) { a.searchBar(c, status, sortControl) }
 	if r.kind == music.SearchTracks {
 		if !d.page.loaded && d.page.loading {
 			a.trackSkeletonWith(c, a.pageShimmer(c), true, func(c *ui.Context) { ui.Box(c).Height(searchBarHeight) }, bar)
 		} else {
-			a.listTracks(c, trackListOpts{tracks: d.res.Tracks, covers: true, header: func(c *ui.Context) {
+			a.listTracks(c, trackListOpts{tracks: tracks, covers: true, headings: true, sortKey: &key, header: func(c *ui.Context) {
 				ui.Box(c).Height(searchBarHeight)
-				if len(d.res.Tracks) > 0 {
+				if curSort.by == sortDefault && len(d.res.Tracks) > 0 {
 					a.topResult(c, d.res.Tracks)
 				}
 			}, footer: []func(c *ui.Context){func(c *ui.Context) {
@@ -184,17 +241,16 @@ func (a *app) searchPage(c *ui.Context) {
 			Transition(entrance(24)).Children(func() {
 			a.startMark(c)
 			defer a.endMark(c)
-			res := &d.res
 			switch r.kind {
 			case music.SearchArtists:
-				a.lockupGrid(c, len(res.Artists), true, func(c *ui.Context, i int) {
-					a.artistCard(c.Key(res.Artists[i].ID), &res.Artists[i])
+				a.lockupGrid(c, len(artists), true, func(c *ui.Context, i int) {
+					a.artistCard(c.Key(artists[i].ID), &artists[i])
 				})
 			case music.SearchAlbums:
-				a.albumGrid(c, res.Albums)
+				a.albumGrid(c, albums)
 			case music.SearchPlaylists:
-				a.lockupGrid(c, len(res.Playlists), false, func(c *ui.Context, i int) {
-					a.playlistCard(c.Key(res.Playlists[i].ID), &res.Playlists[i])
+				a.lockupGrid(c, len(playlists), false, func(c *ui.Context, i int) {
+					a.playlistCard(c.Key(playlists[i].ID), &playlists[i])
 				})
 			}
 			if !d.page.loaded && d.page.loading {
@@ -349,7 +405,7 @@ func (a *app) searchShelves(c *ui.Context, status string, f found, top, waiting 
 				ui.Column(c).PaddingX(g).Children(func() { a.topResult(c, f.tracks) })
 			}
 			sections := 0
-			section := func(key string, k music.SearchKind, title string, shelf func()) {
+			section := func(key string, k music.SearchKind, title string, fields []sortField, shelf func()) {
 				var open func()
 				if more != nil {
 					open = more(k)
@@ -359,38 +415,63 @@ func (a *app) searchShelves(c *ui.Context, status string, f found, top, waiting 
 						ui.Box(c).Height(cardRowGap)
 						a.separator(c)
 					}
-					a.sectionTitle(c, title, open)
+					ui.Row(c).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() { a.sectionTitle(c, title, open) })
+						if len(fields) > 0 {
+							a.sortPill(c.Key("sort-"+string(k)), sortKey{route: a.route, section: string(k)}, fields)
+						}
+					})
 				})
 				shelf()
 				sections++
 			}
 			if len(f.tracks) > 0 {
-				section("songs-title", music.SearchTracks, T("Songs"), func() { a.trackShelf(c, "songs", f.tracks) })
+				tracks := sortedTracks(f.tracks, a.sortFor(a.route, string(music.SearchTracks)))
+				var fields []sortField
+				if len(tracks) > 1 {
+					fields = trackSortFields(tracks, true)
+				}
+				section("songs-title", music.SearchTracks, T("Songs"), fields, func() { a.trackShelf(c, "songs", tracks) })
 			}
 			if len(f.artists) > 0 {
-				section("artists-title", music.SearchArtists, T("Artists"), func() {
-					a.shelf(c, "artists", len(f.artists), true, func(c *ui.Context, i int) {
-						a.artistCard(c.Key(f.artists[i].ID), &f.artists[i])
+				artists := sortedArtists(f.artists, a.sortFor(a.route, string(music.SearchArtists)))
+				var fields []sortField
+				if len(artists) > 1 {
+					fields = []sortField{sortTitle}
+				}
+				section("artists-title", music.SearchArtists, T("Artists"), fields, func() {
+					a.shelf(c, "artists", len(artists), true, func(c *ui.Context, i int) {
+						a.artistCard(c.Key(artists[i].ID), &artists[i])
 					})
 				})
 			}
 			if len(f.albums) > 0 {
-				section("albums-title", music.SearchAlbums, T("Albums"), func() {
-					a.shelf(c, "albums", len(f.albums), false, func(c *ui.Context, i int) {
-						a.albumCard(c.Key(f.albums[i].ID), &f.albums[i])
+				albums := sortedAlbums(f.albums, a.sortFor(a.route, string(music.SearchAlbums)))
+				var fields []sortField
+				if len(albums) > 1 {
+					fields = []sortField{sortTitle, sortArtist, sortReleased}
+				}
+				section("albums-title", music.SearchAlbums, T("Albums"), fields, func() {
+					a.shelf(c, "albums", len(albums), false, func(c *ui.Context, i int) {
+						a.albumCard(c.Key(albums[i].ID), &albums[i])
 					})
 				})
 			}
 			if len(f.playlists) > 0 {
-				section("playlists-title", music.SearchPlaylists, T("Playlists"), func() {
-					a.shelf(c, "playlists", len(f.playlists), false, func(c *ui.Context, i int) {
-						a.playlistCard(c.Key(f.playlists[i].ID), &f.playlists[i])
+				playlists := sortedPlaylists(f.playlists, a.sortFor(a.route, string(music.SearchPlaylists)))
+				var fields []sortField
+				if len(playlists) > 1 {
+					fields = []sortField{sortTitle, sortTrackCount}
+				}
+				section("playlists-title", music.SearchPlaylists, T("Playlists"), fields, func() {
+					a.shelf(c, "playlists", len(playlists), false, func(c *ui.Context, i int) {
+						a.playlistCard(c.Key(playlists[i].ID), &playlists[i])
 					})
 				})
 			}
 			ui.Column(c.Key("foot")).PaddingX(g).Children(func() { foot(c) })
 		})
-		a.searchBar(c, status)
+		a.searchBar(c, status, nil)
 	})
 }
 
@@ -411,7 +492,7 @@ func (a *app) searchEmpty(c *ui.Context, d *searchData) {
 // it, if set, in Body, and 40 from it at its end, the selector of the scopes
 // (SearchPageSelector, segmented): the source's catalog, and the listener's
 // library, as far as the source keeps one.
-func (a *app) searchBar(c *ui.Context, status string) {
+func (a *app) searchBar(c *ui.Context, status string, trailing func(c *ui.Context)) {
 	p := a.pal
 	r := a.route
 	top, _ := a.insets(c)
@@ -424,7 +505,7 @@ func (a *app) searchBar(c *ui.Context, status string) {
 	if canSearchLibrary(a.library) {
 		labels = append(labels, T("Library"))
 	}
-	ui.Row(c.Key("search-bar")).Absolute().Top(top).Left(0).Right(0).Height(searchBarHeight).PaddingX(g).Gap(40).AlignItems(ui.Center).
+	ui.Row(c.Key("search-bar")).Absolute().Top(top).Left(0).Right(0).Height(searchBarHeight).PaddingX(g).Gap(16).AlignItems(ui.Center).
 		Material(paneAcrylic(p)).Border(1, p.design.separator).BorderWidth(0, 0, 1, 0).Children(func() {
 		ui.RichText(c).FontSize(typeBody).LineHeight(16.0 / typeBody).SingleLine().Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			ui.Text(c, "“"+r.query+"”")
@@ -432,6 +513,9 @@ func (a *app) searchBar(c *ui.Context, status string) {
 				ui.Text(c, " · "+status).TextColor(p.muted)
 			}
 		})
+		if trailing != nil {
+			trailing(c)
+		}
 		if len(labels) > 1 && segmented(c.Key("scope"), &at, labels...) {
 			r.kind = ""
 			if at == 1 {
@@ -463,7 +547,11 @@ func (a *app) topResult(c *ui.Context, tracks []music.Track) {
 			}
 		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, T("Song")).FontSize(typeCaption).LineHeight(15.0 / typeCaption).TextColor(p.muted).SingleLine()
+			caption := T("Song")
+			if tr.Plays > 0 {
+				caption += " · " + i18n.Plays(tr.Plays)
+			}
+			ui.Text(c, caption).FontSize(typeCaption).LineHeight(15.0 / typeCaption).TextColor(p.muted).SingleLine()
 			ui.Text(c, tr.Name).FontSize(typeTitle3).LineHeight(20.0 / typeTitle3).SingleLine().MinHeight(25)
 			a.artistLinks(c, tr, p.muted, p.text, true).FontSize(typeCaption).LineHeight(15.0 / typeCaption).SingleLine().Shrink(1).MinWidth(0)
 		})

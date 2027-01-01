@@ -64,13 +64,13 @@ func (a *app) browsePage(c *ui.Context) {
 		a.trackSkeleton(c, a.pageShimmer(c), true, func(c *ui.Context) {})
 		return
 	}
-	a.browseRows(c, d.page, id, func(c *ui.Context) { a.browseHeader(c, d.page) })
+	a.browseRows(c, d.page, id, func(c *ui.Context, accessory func()) { a.browseHeader(c, d.page, accessory) })
 }
 
 // browseHeader heads a page the source made up: its title, and what it says
 // of it, a line to each line. With a picture, it's of someone, and headed as
 // an artist's page is, their photo round.
-func (a *app) browseHeader(c *ui.Context, page *music.Browse) {
+func (a *app) browseHeader(c *ui.Context, page *music.Browse, accessory func()) {
 	p := a.pal
 	var lines []string
 	for line := range strings.SplitSeq(page.Description, "\n") {
@@ -84,10 +84,10 @@ func (a *app) browseHeader(c *ui.Context, page *music.Browse) {
 		}
 	}
 	if page.ImageURL == "" {
-		if page.Title == "" && len(lines) == 0 {
+		if page.Title == "" && len(lines) == 0 && accessory == nil {
 			return
 		}
-		a.pageTitle(c, page.Title, nil)
+		a.pageTitle(c, page.Title, accessory)
 		ui.Column(c).Gap(2).Margin(0, 0, 8, 0).Children(about)
 		return
 	}
@@ -97,7 +97,12 @@ func (a *app) browseHeader(c *ui.Context, page *music.Browse) {
 			a.coverFill(c, page.ImageURL, 600, size/2)
 		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).Children(func() {
-			ui.Text(c, page.Title).FontSize(typePageTitle).FontWeight(weightBold).MaxLines(2).LineHeight(40.0 / typePageTitle)
+			ui.Row(c).AlignItems(ui.Center).Gap(16).Children(func() {
+				ui.Text(c, page.Title).FontSize(typePageTitle).FontWeight(weightBold).MaxLines(2).LineHeight(40.0 / typePageTitle).Grow(1).Shrink(1).MinWidth(0)
+				if accessory != nil {
+					accessory()
+				}
+			})
 			about()
 		})
 	})
@@ -171,25 +176,115 @@ func browseLayout(page *music.Browse, cols int, shelves bool) []browseRow {
 	return rows
 }
 
+// browseSort returns the sortable fields for a single-section browse page, and
+// a shallow copy of page with that section sorted by spec. Multi-section pages
+// and Home return page unchanged.
+func browseSort(page *music.Browse, pageID string, spec sortSpec) (*music.Browse, []sortField, bool) {
+	if pageID == "" || len(page.Sections) != 1 {
+		return page, nil, false
+	}
+	sec := page.Sections[0]
+	tracksOnly := len(sec.Tracks) > 0 && len(sec.Albums)+len(sec.Artists)+len(sec.Playlists)+len(sec.Stations)+len(sec.Links) == 0
+	var fields []sortField
+	switch {
+	case tracksOnly && len(sec.Tracks) > 1:
+		fields = trackSortFields(sec.Tracks, true)
+		sec.Tracks = sortedTracks(sec.Tracks, spec)
+	case len(sec.Albums) > 1 && len(sec.Tracks) == 0 && len(sec.Artists) == 0 && len(sec.Playlists) == 0:
+		fields = []sortField{sortTitle, sortArtist, sortReleased}
+		sec.Albums = sortedAlbums(sec.Albums, spec)
+	case len(sec.Artists) > 1 && len(sec.Tracks) == 0 && len(sec.Albums) == 0 && len(sec.Playlists) == 0:
+		fields = []sortField{sortTitle}
+		sec.Artists = sortedArtists(sec.Artists, spec)
+	case len(sec.Playlists) > 1 && len(sec.Tracks) == 0 && len(sec.Albums) == 0 && len(sec.Artists) == 0:
+		fields = []sortField{sortTitle, sortTrackCount}
+		sec.Playlists = sortedPlaylists(sec.Playlists, spec)
+	default:
+		return page, nil, tracksOnly
+	}
+	cp := *page
+	cp.Sections = []music.Section{sec}
+	return &cp, fields, tracksOnly
+}
+
 // browseRows shows a page under a header, which scrolls with it: Home, and a
 // page of more than one section, as shelves, and a page of one as a grid.
-func (a *app) browseRows(c *ui.Context, page *music.Browse, pageID string, header func(c *ui.Context)) {
+func (a *app) browseRows(c *ui.Context, page *music.Browse, pageID string, header func(c *ui.Context, accessory func())) {
+	key := sortKey{route: a.route}
+	curSort := a.sortFor(a.route, "")
+	page, sortFields, tracksOnly := browseSort(page, pageID, curSort)
 	shelves := pageID == "" || len(page.Sections) > 1
-	cols := lockupsAcross(windowWidth(c), false)
+	cols := lockupsAcross(a.effectiveWidth(c), false)
 	layout := browseLayout(page, cols, shelves)
 	top, bottom := a.insets(c)
 	root := a.pageRoot(c)
 	g := a.gutter(c)
-	trackCols := a.trackCols(c, true)
 	pick := ui.Local(root, "pick", func() trackPick { return trackPick{} })
 	a.underTop, a.underBottom = true, true
+	var jumpTargets map[string]int
+	if !shelves && len(page.Sections) == 1 {
+		sec := &page.Sections[0]
+		base := 1
+		if sec.Title != "" || sec.MorePage != "" {
+			base = 2
+		}
+		switch {
+		case tracksOnly:
+			jumpTargets = trackLetterTargets(sec.Tracks, curSort, base)
+		case len(sec.Albums) > 1 && len(sec.Tracks) == 0 && len(sec.Artists) == 0 && len(sec.Playlists) == 0:
+			jumpTargets = buildLetterTargets(len(sec.Albums), func(i int) string {
+				if curSort.by == sortArtist {
+					return artistNames(sec.Albums[i].Artists)
+				}
+				return sec.Albums[i].Name
+			}, func(i int) int { return base + i/max(cols, 1) })
+		case len(sec.Artists) > 1 && len(sec.Tracks) == 0 && len(sec.Albums) == 0 && len(sec.Playlists) == 0:
+			jumpTargets = buildLetterTargets(len(sec.Artists), func(i int) string { return sec.Artists[i].Name },
+				func(i int) int { return base + i/max(cols, 1) })
+		case len(sec.Playlists) > 1 && len(sec.Tracks) == 0 && len(sec.Albums) == 0 && len(sec.Artists) == 0:
+			jumpTargets = buildLetterTargets(len(sec.Playlists), func(i int) string { return sec.Playlists[i].Name },
+				func(i int) int { return base + i/max(cols, 1) })
+		}
+	}
+	var accessory func()
+	if len(sortFields) > 0 || len(jumpTargets) > 0 {
+		accessory = func() {
+			if len(jumpTargets) > 0 {
+				a.jumpPill(c.Key("jump"), jumpTargets, a.scrollToListRow)
+			}
+			if len(sortFields) > 0 {
+				a.sortPill(c.Key("sort"), key, sortFields)
+			}
+		}
+	}
+	var headCols *trackCols
+	var browseTracks []music.Track
+	if tracksOnly && !shelves && len(page.Sections) == 1 && len(page.Sections[0].Tracks) > 0 {
+		browseTracks = page.Sections[0].Tracks
+		tc := a.trackCols(c, true, tracksHavePlays(browseTracks), true)
+		headCols = &tc
+	}
 	rows := len(layout) + 1
 	root.Children(func() {
 		ui.List(c.Key("browse"), &a.trackList, rows, func(i int) {
 			if i == 0 {
 				ui.Column(c).PaddingX(g).Children(func() {
 					a.startMark(c)
-					header(c)
+					header(c, accessory)
+					if len(browseTracks) > 0 {
+						ui.Row(c.Key("actions")).Margin(8, 0, 12, 0).Gap(10).AlignItems(ui.Center).Children(func() {
+							if accentButton(c.Key("shuffle-play"), iconShuffle, T("Shuffle and play"), a.pal, false).Clicked() {
+								a.pl.PlayShuffled(browseTracks)
+							}
+						})
+					}
+					if headCols != nil {
+						var sk *sortKey
+						if len(sortFields) > 0 {
+							sk = &key
+						}
+						a.trackHeadings(c, *headCols, sk)
+					}
 				})
 				return
 			}
@@ -208,7 +303,8 @@ func (a *app) browseRows(c *ui.Context, page *music.Browse, pageID string, heade
 					})
 					return
 				}
-				a.trackRowIn(c, sec.Tracks, r.from, trackCols, "", pick)
+				tc := a.trackCols(c, true, tracksHavePlays(sec.Tracks), headCols != nil)
+				a.trackRowIn(c, sec.Tracks, r.from, tc, "", pick)
 			case rowEmpty:
 				ui.Column(c).Padding(0, g, cardRowGap, g).Children(func() { a.empty(c, sec.Empty) })
 			default:

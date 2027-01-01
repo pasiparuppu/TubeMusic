@@ -393,7 +393,7 @@ func (a *app) playlistEditItems(m *ui.Menu, tr *music.Track, pid string, item fu
 	if lib.can("removeFromPlaylist") && item(iconMenuRemove, T("Remove from Playlist")).Chosen() {
 		a.removeFrom(lib, pid, tr)
 	}
-	if mine := lib.playlists[pid]; lib.can("movePlaylistTrack") && mine != nil {
+	if mine := lib.playlists[pid]; lib.can("movePlaylistTrack") && mine != nil && a.sortFor(a.route, "").by == sortDefault {
 		at := slices.IndexFunc(mine.Tracks, func(t music.Track) bool { return t.ID == tr.ID })
 		if at > 0 && item(iconMenuMoveUp, T("Move Up")).Chosen() {
 			a.moveTrack(lib, pid, tr, -1)

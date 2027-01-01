@@ -10,6 +10,7 @@ import (
 	"github.com/dhowden/tag"
 	"github.com/egoist/mygo/ui"
 
+	"bitchord/internal/i18n"
 	"bitchord/internal/local"
 	"bitchord/internal/lyrics"
 	"bitchord/internal/music"
@@ -77,25 +78,39 @@ func (a *app) openInfoIn(list []music.Track, t music.Track) {
 func (a *app) songListOf(tr *music.Track, pid string) []music.Track {
 	var lists [][]music.Track
 	if lib := a.trackLib(tr); pid != "" && lib.playlists[pid] != nil {
-		lists = append(lists, lib.playlists[pid].Tracks)
+		tracks := lib.playlists[pid].Tracks
+		if a.route.page == pagePlaylist && a.route.src == lib.id && a.route.id == pid {
+			tracks = sortedTracks(tracks, a.sortFor(a.route, ""))
+		}
+		lists = append(lists, tracks)
 	}
 	if lib := a.libOf(a.route.src); lib != nil {
 		id := a.route.id
 		switch a.route.page {
 		case pagePlaylist:
 			if pl := lib.playlists[id]; pl != nil {
-				lists = append(lists, pl.Tracks)
+				lists = append(lists, sortedTracks(pl.Tracks, a.sortFor(a.route, "")))
 			}
 		case pageAlbum:
 			if d := lib.albums[id]; d != nil && d.album != nil {
-				lists = append(lists, d.album.Tracks)
+				lists = append(lists, sortedTracks(d.album.Tracks, a.sortFor(a.route, "")))
 			}
 		case pageArtist:
 			if d := lib.artists[id]; d != nil && d.page != nil {
-				lists = append(lists, d.page.Tracks)
+				lists = append(lists, sortedTracks(d.page.Tracks, a.sortFor(a.route, "songs")))
 			}
 		case pageLiked:
-			lists = append(lists, lib.likedList)
+			lists = append(lists, sortedTracks(lib.likedList, a.sortFor(a.route, "")))
+		case pageSearch:
+			if a.route.kind == music.SearchTracks {
+				if d := lib.searches[a.route]; d != nil {
+					lists = append(lists, sortedTracks(d.res.Tracks, a.sortFor(a.route, "")))
+				}
+			}
+		case pageBrowse:
+			if d := lib.browses[id]; d != nil && d.page != nil && len(d.page.Sections) == 1 && len(d.page.Sections[0].Tracks) > 0 {
+				lists = append(lists, sortedTracks(d.page.Sections[0].Tracks, a.sortFor(a.route, "")))
+			}
 		}
 	}
 	lists = append(lists, a.pl.Queue())
@@ -321,6 +336,9 @@ func (a *app) detailRows(tr *music.Track) []infoRow {
 	}
 	if tr.Duration > 0 {
 		rows = append(rows, infoRow{T("Duration"), clock(tr.Length())})
+	}
+	if tr.Plays > 0 {
+		rows = append(rows, infoRow{T("Plays"), i18n.ShortCount(tr.Plays)})
 	}
 	rows = append(rows,
 		infoRow{T("Comments"), fi.comment},

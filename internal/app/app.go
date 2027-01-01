@@ -52,7 +52,10 @@ type route struct {
 type app struct {
 	win   *mygo.Window
 	notch *notch
-	tray  *mygo.Tray // the icon in the menu bar or notification area, while it shows
+	tray        *mygo.Tray // the icon in the menu bar or notification area, while it shows
+	playTray    *mygo.Tray // Windows taskbar notification-area play/pause button
+	playTrayOn  bool       // whether playTray currently shows Pause
+	playTrayTip string     // last tooltip written to playTray
 	// thumbBar is the buttons under the main window's taskbar thumbnail
 	// (Windows), or nil.
 	thumbBar *thumbBar
@@ -95,6 +98,7 @@ type app struct {
 	signInOver     *atomic.Pointer[mygo.Window]
 	naming         nameDialog                   // the name of a playlist asked for
 	deleting       deleteDialog                 // whether to delete a playlist, asked
+	jump           letterJump                   // jump-to-letter overlay
 	toast          string                       // a message to show once
 	settingText    map[string]*string           // the settings of sources, as being typed
 	settingEdits   map[string]*settingEdit      // pending typed-setting saves, main thread only
@@ -134,12 +138,16 @@ type app struct {
 	// Pages.
 	pageOff     float32                    // how much narrower than the window the page showing laid out: the panes' room
 	pageOffOK   bool                       // pageOff is measured
+	snapLayout  bool                       // snap pane widths on the next visible frame instead of animating
+	lastWinW    float32                    // last non-zero window width seen by view, kept across minimized 0x0 frames
 	shelves     map[string]*ui.ScrollState // where each shelf of the page showing is scrolled to, by its key
 	shelfRoute  route                      // the page shelves are of
+	sorts       map[sortKey]sortSpec       // active sort per page and section
 	albumToPlay string                     // the album a lockup's Play loads, to play once it's here
 
-	query     string
-	searchBox ui.Handle
+	query           string
+	searchBox       ui.Handle
+	openSuggestions bool // open suggestions once searchBox takes focus
 
 	settingsPage     string // the settings' page that shows
 	settingsUnderTop bool   // the settings' page has scrolled under its top edge
@@ -190,9 +198,12 @@ type app struct {
 	cacheUsed int64 // the bytes the song cache takes, -1 until measured
 	updates   bool  // the update plugin is used (useUpdater)
 
-	restored     bool   // playback picked up where it was left
-	savedSession string // the session as last kept
-	sessionDue   bool   // a save of the session is due
+	restored     bool                  // playback picked up where it was left
+	savedSession string                // the session as last kept
+	sessionDue   bool                  // a save of the session is due
+	winStates    *windowStateStore     // window-state.json store shared with mygo
+	winStateStop func()                // stops a pending debounced window state save
+	winStateSnap func() windowSnapshot // replaces reading a.win in tests
 
 	// Mini player.
 	miniWin    *mygo.Window // its window, while it shows
@@ -254,13 +265,25 @@ var shotHook func(a *app)
 
 func (a *app) showMain() {
 	if a.win != nil {
+		wasVisible := a.win.IsVisible()
+		if !wasVisible {
+			a.snapLayout = true
+			a.pageOffOK = false
+			setWindowTransitions(a.win, false)
+		}
 		if a.win.IsMinimized() {
 			a.win.Restore()
 		}
 		a.win.Show()
+		if !wasVisible && a.savedMainMaximized() && !a.win.IsMaximized() {
+			a.win.Maximize()
+		}
 		a.win.Focus()
 		// From the menu bar alone the app may be inactive.
 		mygo.App.Focus()
+		if !wasVisible {
+			restoreWindowTransitionsLater(a.win)
+		}
 	}
 }
 
@@ -408,7 +431,18 @@ func Run() error {
 		settingText: map[string]*string{},
 		lyricAt:     -1,
 		cacheUsed:   -1,
+		winStates:   newWindowStateStore(),
+		snapLayout:  true,
 	}
+	a.winStates.sanitize = func(states map[string]mygo.WindowState) {
+		if npMadeFull[a] {
+			if st, ok := states[mainWindowStateKey]; ok {
+				st.FullScreen = false
+				states[mainWindowStateKey] = st
+			}
+		}
+	}
+	mygo.App.SetWindowStateStore(a.winStates)
 	// No updates until TubeMusic publishes signed releases of its own:
 	// mygo-music's feed would replace it with mygo-music.
 	// a.useUpdater(i18n.Resolve(loadSettings().Language, systemLanguages()))
@@ -430,19 +464,24 @@ func Run() error {
 		a.pl.Changed = func() {
 			a.keepSession()
 			a.syncThumbBar()
+			a.syncPlayTray()
 		}
 		a.volume = a.settings.Volume
 		a.pl.SetVolume(a.volume)
 		// Equaliser.
 		a.pl.SetEQ(a.settings.eq())
+		// Start Hidden until listeners, thumb bar, and Windows transition
+		// suppression are attached: otherwise NativeHandle or IsVisible
+		// forces Show early, and a restored maximized window animates growing
+		// from its normal bounds on startup.
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:         mygo.App.Name(),
-			Width:         1180,
-			Height:        780,
+			Width:         defaultWinWidth,
+			Height:        defaultWinHeight,
 			MinWidth:      880,
 			MinHeight:     580,
-			StateKey:      "main",
-			Hidden:        miniWasOpen(), // the mini player shows in its place
+			StateKey:      mainWindowStateKey,
+			Hidden:        true,
 			TitleBarStyle: mygo.TitleBarHidden,
 			// The window buttons, 46 by 32 (Linux, Windows).
 			TitleBarHeight: buttonsHeight,
@@ -462,13 +501,21 @@ func Run() error {
 		}
 		// From the menu bar alone, the Dock icon shows while the window
 		// does.
-		a.syncDock()
-		a.win.OnShow(a.syncDock)
-		a.win.OnHide(a.syncDock)
-		// Hidden, it draws nothing for a while: what the heap took for
-		// the pages it showed goes back to the system, which Go would
-		// keep for minutes.
-		a.win.OnHide(func() { go debug.FreeOSMemory() })
+		a.win.OnShow(func() {
+			a.snapLayout = true
+			a.pageOffOK = false
+			a.syncDock()
+		})
+		a.win.OnHide(func() {
+			a.snapLayout = true
+			a.pageOffOK = false
+			a.syncDock()
+			// Hidden, it draws nothing for a while: what the heap took for
+			// the pages it showed goes back to the system, which Go would
+			// keep for minutes.
+			go debug.FreeOSMemory()
+		})
+		a.hookWindowState()
 		// Shown or switched to a while after, it shows what's new.
 		a.win.OnFocus(a.freshenHome)
 		a.applyTray()
@@ -478,10 +525,6 @@ func Run() error {
 			a.openLink(link)
 		}
 		a.links = nil
-		a.restoreMiniPlayer()
-		if shotHook != nil {
-			shotHook(a)
-		}
 		// Closing the window hides it: music plays on, and the Dock icon
 		// or the tray's brings it back. A Linux desktop without a tray
 		// has neither, so there closing it quits.
@@ -490,15 +533,30 @@ func Run() error {
 				return
 			}
 			e.PreventDefault()
+			a.saveWindowState()
 			if runtime.GOOS == "darwin" || a.tray != nil {
 				a.win.Hide()
 			} else {
 				mygo.App.Quit()
 			}
 		})
+		a.restoreMiniPlayer()
+		if !a.miniOpen {
+			a.showInitialMain()
+		} else {
+			a.syncDock()
+		}
+		if shotHook != nil {
+			shotHook(a)
+		}
 	})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.quitting = true
+		if npMadeFull[a] && a.win != nil {
+			delete(npMadeFull, a)
+			a.win.SetFullScreen(false)
+		}
+		a.saveWindowState()
 		a.settings.Volume = a.volume
 		a.settings.save()
 		a.saveSession()

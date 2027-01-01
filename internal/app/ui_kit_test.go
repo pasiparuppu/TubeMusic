@@ -32,6 +32,30 @@ func TestClockAndCount(t *testing.T) {
 			t.Errorf("%s: count(%d) = %q, want %q", c.language, c.n, s, c.want)
 		}
 	}
+	for _, c := range []struct {
+		language string
+		n        int64
+		short    string
+		plays    string
+	}{
+		{i18n.English, 1, "1", "1 play"},
+		{i18n.English, 850, "850", "850 plays"},
+		{i18n.English, 4_000, "4K", "4K plays"},
+		{i18n.English, 1_500, "1.5K", "1.5K plays"},
+		{i18n.English, 56_000_000, "56M", "56M plays"},
+		{i18n.English, 1_200_000_000, "1.2B", "1.2B plays"},
+		{i18n.Chinese, 1, "1", "1 次播放"},
+		{i18n.Chinese, 56_000_000, "5600万", "5600万 次播放"},
+		{i18n.Chinese, 1_200_000_000, "12亿", "12亿 次播放"},
+	} {
+		i18n.SetLanguage(c.language)
+		if got := i18n.ShortCount(c.n); got != c.short {
+			t.Errorf("%s: ShortCount(%d) = %q, want %q", c.language, c.n, got, c.short)
+		}
+		if got := i18n.Plays(c.n); got != c.plays {
+			t.Errorf("%s: Plays(%d) = %q, want %q", c.language, c.n, got, c.plays)
+		}
+	}
 }
 
 // A click on a pivot's header shows its tab, and only that click reports a

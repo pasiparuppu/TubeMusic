@@ -1,11 +1,19 @@
 package app
 
 import (
+	"bytes"
 	_ "embed"
+	"image"
+	"image/color"
+	"image/png"
 	"log"
 	"runtime"
+	"sync"
 
 	"github.com/egoist/mygo"
+	"golang.org/x/image/vector"
+
+	"bitchord/internal/music"
 )
 
 // The app's icon in the menu bar on macOS, as the settings choose
@@ -91,6 +99,7 @@ func (a *app) applyTray() {
 		a.tray.Destroy()
 		a.tray = nil
 	}
+	a.applyPlayTray()
 }
 
 // refreshTray gives the icon its menu anew, as in another language.
@@ -98,6 +107,171 @@ func (a *app) refreshTray() {
 	if a.tray != nil {
 		a.tray.SetMenu(a.trayMenu())
 	}
+	if a.playTray != nil {
+		if runtime.GOOS != "darwin" {
+			a.playTray.SetMenu(a.playTrayMenu())
+		}
+		a.playTrayTip = ""
+		a.syncPlayTray()
+	}
+}
+
+// applyPlayTray adds or removes a dedicated Play/Pause icon in the menu bar
+// (macOS) or notification area / system tray (Windows, Linux) using each
+// platform's native tray API.
+func (a *app) applyPlayTray() {
+	const playTrayID = "tubemusic-play"
+	switch show := showsTray(a.settings); {
+	case show && a.playTray == nil:
+		playing := a.pl != nil && a.pl.Playing()
+		// Give Windows a clean static first tooltip so Settings > Taskbar > Other
+		// system tray icons labels it clearly instead of using the restored song.
+		initialTip := mygo.App.Name() + " — " + T("Play/Pause")
+		opts := mygo.TrayOptions{
+			ID:             playTrayID,
+			Icon:           trayPlayPNG(playing),
+			IconIsTemplate: true,
+			ToolTip:        initialTip,
+		}
+		// On macOS, attaching a Menu intercepts left-clicks; keep Menu nil so
+		// left-click toggles Play/Pause and right/Control-click pops the menu.
+		if runtime.GOOS != "darwin" {
+			opts.Menu = a.playTrayMenu()
+		}
+		t, err := mygo.NewTray(opts)
+		if err != nil {
+			log.Println("play tray:", err)
+			return
+		}
+		t.OnClick(func() {
+			if a.pl != nil {
+				a.pl.TogglePlay()
+				a.redraw()
+			}
+		})
+		if runtime.GOOS == "darwin" {
+			t.OnRightClick(func() {
+				t.SetMenu(a.playTrayMenu())
+				t.PopUpMenu()
+				t.SetMenu(nil)
+			})
+		}
+		a.playTray = t
+		a.playTrayOn = playing
+		a.playTrayTip = initialTip
+		promotePlayTray(playTrayID)
+	case !show && a.playTray != nil:
+		a.playTray.Destroy()
+		a.playTray = nil
+		a.playTrayOn = false
+		a.playTrayTip = ""
+	}
+}
+
+func (a *app) currentTrack() *music.Track {
+	if a.pl == nil {
+		return nil
+	}
+	return a.pl.Current()
+}
+
+// syncPlayTray updates the Windows taskbar Play/Pause icon and tooltip when
+// playback state or the current song changes.
+func (a *app) syncPlayTray() {
+	if a.playTray == nil || a.pl == nil {
+		return
+	}
+	playing := a.pl.Playing()
+	if playing != a.playTrayOn {
+		a.playTrayOn = playing
+		_ = a.playTray.SetIcon(trayPlayPNG(playing), true)
+	}
+	if tip := playTrayTooltip(a.pl.Current(), playing); tip != a.playTrayTip {
+		a.playTrayTip = tip
+		a.playTray.SetToolTip(tip)
+	}
+}
+
+func playTrayTooltip(tr *music.Track, playing bool) string {
+	if tr == nil || tr.Name == "" {
+		return T("Play/Pause")
+	}
+	action := T("Play")
+	if playing {
+		action = T("Pause")
+	}
+	if ar := tr.ArtistNames(); ar != "" {
+		return action + " · " + tr.Name + " — " + ar
+	}
+	return action + " · " + tr.Name
+}
+
+func (a *app) playTrayMenu() *mygo.Menu {
+	run := func(fn func()) func(*mygo.MenuItem, *mygo.Window) {
+		return func(*mygo.MenuItem, *mygo.Window) {
+			fn()
+			a.redraw()
+		}
+	}
+	return mygo.NewMenu([]*mygo.MenuItem{
+		{Label: T("Play/Pause"), Click: run(func() { a.pl.TogglePlay() })},
+		{Label: T("Next"), Click: run(func() { a.pl.Next() })},
+		{Label: T("Previous"), Click: run(func() { a.pl.Prev() })},
+		mygo.Separator(),
+		{Label: Tf("Open %s", mygo.App.Name()), Click: run(a.showMain)},
+	})
+}
+
+var (
+	trayPlayOnce  sync.Once
+	trayPlayIcon  []byte
+	trayPauseIcon []byte
+)
+
+// trayPlayPNG returns a crisp 32x32 black-on-transparent PNG of Play or Pause
+// for mygo's template tray icon (which Windows tints to match the taskbar).
+func trayPlayPNG(playing bool) []byte {
+	trayPlayOnce.Do(func() {
+		trayPlayIcon = renderTrayGlyph(false, 32)
+		trayPauseIcon = renderTrayGlyph(true, 32)
+	})
+	if playing {
+		return trayPauseIcon
+	}
+	return trayPlayIcon
+}
+
+func renderTrayGlyph(pause bool, size int) []byte {
+	s := float32(size)
+	z := vector.NewRasterizer(size, size)
+	poly := func(pts ...float32) {
+		z.MoveTo(pts[0]*s, pts[1]*s)
+		for i := 2; i < len(pts); i += 2 {
+			z.LineTo(pts[i]*s, pts[i+1]*s)
+		}
+		z.ClosePath()
+	}
+	rect := func(x0, y0, x1, y1 float32) { poly(x0, y0, x1, y0, x1, y1, x0, y1) }
+	if pause {
+		rect(0.24, 0.17, 0.42, 0.83)
+		rect(0.58, 0.17, 0.76, 0.83)
+	} else {
+		poly(0.27, 0.16, 0.85, 0.50, 0.27, 0.84)
+	}
+	alpha := image.NewAlpha(image.Rect(0, 0, size, size))
+	z.Draw(alpha, alpha.Bounds(), image.Opaque, image.Point{})
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	for y := range size {
+		for x := range size {
+			a := alpha.AlphaAt(x, y).A
+			if a > 0 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: a})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
 }
 
 // trayMenu is the icon's menu: the window, the player's controls,

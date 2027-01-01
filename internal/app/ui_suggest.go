@@ -1,6 +1,7 @@
 package app
 
 import (
+	"log"
 	"strings"
 	"time"
 
@@ -36,14 +37,27 @@ func (a *app) suggest(q string) {
 	s.timer = time.AfterFunc(suggestDelay, func() {
 		items, err := lib.src.Suggest(q)
 		a.post(func() {
-			// Typed on, or searched since.
-			if q != s.query {
+			// Typed on, switched sources, or searched since.
+			if q != s.query || lib != a.library {
 				return
+			}
+			if err != nil {
+				log.Printf("source %s: suggest %q: %v", lib.id, q, err)
 			}
 			s.timer, s.loading, s.failed = nil, false, err != nil
 			s.items = items[:min(len(items), 10)]
 		})
 	})
+}
+
+// focusSearch opens the navigation pane if needed, focuses the search box and
+// asks it to show suggestions if it already holds a query.
+func (a *app) focusSearch(c *ui.Context) {
+	if layered {
+		a.revealPane(c)
+	}
+	a.openSuggestions = true
+	a.searchBox.Focus(c)
 }
 
 func (a *app) dismissSuggestions() {
@@ -99,6 +113,12 @@ func (a *app) searchField(c *ui.Context) {
 			}
 		})
 		q := strings.TrimSpace(a.query)
+		if in.Focused() && a.openSuggestions {
+			a.openSuggestions = false
+			if q != "" {
+				cb.SetOpen(true)
+			}
+		}
 		s := &a.suggestions
 		switch {
 		case in.Focused() && cb.Open() && q != "":
@@ -117,11 +137,16 @@ func (a *app) searchField(c *ui.Context) {
 					panel.MinWidth(w)
 				}
 				panel.Label(T("Suggestions"))
-				// The query as typed, unseen: typing highlights the popup's
-				// first option, so Enter searches for what's typed, as
-				// AutoSuggestBox submits its text, until Down picks a hint;
-				// Up from the first hint comes back to it.
-				cb.Item(typedQuery).Label(q).Height(0).Padding(0).Margin(0).Clip()
+				// When opened by typing, keep the query as typed unseen at
+				// index 0: typing highlights the popup's first option, so
+				// Enter searches for what's typed, as AutoSuggestBox
+				// submits its text, until Down picks a hint; Up from the
+				// first hint comes back to it. When opened by a click or
+				// shortcut, nothing is highlighted until Down, so the first
+				// Down lands straight on the first hint.
+				if cb.Filtering() {
+					cb.Item(typedQuery).Label(q).Height(0).Padding(0).Margin(0).Clip()
+				}
 				for _, item := range s.items {
 					row := cb.Item(item).Label(item)
 					menuRow(row, p, row.Highlighted())

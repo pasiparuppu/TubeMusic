@@ -104,7 +104,7 @@ type pageKey struct{ r route }
 // beside the content, the side pane too while it shows (MainPage's
 // NormalWindowSnapPoint, and NormalWindowWithRightContentPaneSnapPoint).
 func (a *app) wide(c *ui.Context) bool {
-	w, _ := c.Size()
+	w := a.effectiveWidth(c)
 	snap := float32(dockSnap)
 	if a.sidePane != sideNone {
 		snap = dockSnapWithSidePane
@@ -149,6 +149,15 @@ func (a *app) closeFlyouts() {
 	a.paneOpen, a.libraryFlyout, a.playlistsFlyout, a.mainMenuOpen, a.libraryEditOpen = false, false, false, false, false
 }
 
+// snapPane reports whether panes should jump straight to their target widths
+// rather than animating: while the window is hidden/minimized or on the first
+// frame after opening, restoring, maximizing, unmaximizing, or resizing, so
+// window-size transitions never animate panes or bounce content across frames.
+func (a *app) snapPane(c *ui.Context) bool {
+	w, h := c.Size()
+	return a.snapLayout || w <= 0 || h <= 0 || c.WindowHidden() || (a.win != nil && (!a.win.IsVisible() || a.win.IsMinimized()))
+}
+
 // dockedPane is the pane beside the content: paneWidth wide and open, or
 // the rail, railWidth wide, going from one to the other over
 // fluentNormal. Where nothing in it takes the press, it moves the window,
@@ -159,7 +168,12 @@ func (a *app) dockedPane(c *ui.Context, expanded, overlay bool) {
 		target = paneWidth
 	}
 	col := ui.Column(c.Key("nav-pane")).Shrink(0).ClipX().DragWindow()
-	w := col.AnimateTo("w", target, fluentNormal)
+	var w float32
+	if a.snapPane(c) {
+		w = col.Jump("w", target)
+	} else {
+		w = col.AnimateTo("w", target, fluentNormal)
+	}
 	col.Width(w).Children(func() {
 		if expanded {
 			a.navPane(c)
@@ -211,9 +225,14 @@ func (a *app) sidePaneSplit(c *ui.Context) {
 		target = sidePaneWidth
 	}
 	box := ui.Box(c.Key("side-pane")).Shrink(0).ClipX()
-	w := box.AnimateTo("w", target, fluentNormal)
+	var w float32
+	if a.snapPane(c) {
+		w = box.Jump("w", target)
+	} else {
+		w = box.AnimateTo("w", target, fluentNormal)
+	}
 	box.Width(w)
-	if ww, _ := c.Size(); ww < sidePaneSnap {
+	if a.effectiveWidth(c) < sidePaneSnap {
 		// After the page, it paints over it; the transport bar, after it
 		// in turn, over both.
 		box.Absolute().Top(0).Right(0).Bottom(0)
@@ -316,8 +335,7 @@ func (a *app) rail(c *ui.Context, covered bool) {
 			// pane with the focus in its box.
 			b := a.paneButton(c, "rail-search", atWeight(iconSearch, symbolRegular), 16, paneButtonW, paneButtonH, T("Search"), false).Margin(6, 0, 0, 0)
 			if b.Clicked() {
-				a.revealPane(c)
-				a.searchBox.Focus(c)
+				a.focusSearch(c)
 			}
 		}
 		ui.Scroll(c.Key("rail-items")).Grow(1).Margin(paneItemsGap-4, 0, 0, 0).Scrollbars(false).Children(func() {
@@ -467,6 +485,14 @@ func (a *app) navIndicator(c *ui.Context, item ui.Element, owner navIndicatorOwn
 	// Its motion is kept by the window's root, which lasts, where the
 	// pill is new with each item it marks.
 	host := c.Root()
+	if a.snapPane(c) {
+		host.Jump(navIndicatorLeadKey{}, 0)
+		host.Jump(navIndicatorTrailKey{}, 0)
+		ind.Top((navRowHeight - h) / 2).Height(h)
+		a.navInd = navIndicatorAt{owner: owner, top: restTop, ok: rest.H > 0, built: true}
+		a.navIndMisses = 0
+		return
+	}
 	prev := a.navInd
 	if moved := prev.ok && a.navIndMisses <= 1 && prev.owner != owner; moved {
 		if rest.H == 0 {

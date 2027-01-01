@@ -164,3 +164,38 @@ func Count(n int) string {
 	}
 	return fmt.Sprint(n)
 }
+
+// ShortCount says a large count compactly without trailing ".0", as 1.2B, 56M
+// or 349K, or with 万 and 亿 in Chinese.
+func ShortCount(n int64) string {
+	trim := func(v float64, suffix string) string {
+		s := strings.TrimSuffix(fmt.Sprintf("%.1f", v), ".0")
+		return s + suffix
+	}
+	if Language() == Chinese {
+		switch {
+		case n >= 1e8:
+			return trim(float64(n)/1e8, "亿")
+		case n >= 1e4:
+			return trim(float64(n)/1e4, "万")
+		}
+		return fmt.Sprint(n)
+	}
+	switch {
+	case n >= 1e9:
+		return trim(float64(n)/1e9, "B")
+	case n >= 1e6:
+		return trim(float64(n)/1e6, "M")
+	case n >= 1e3:
+		return trim(float64(n)/1e3, "K")
+	}
+	return fmt.Sprint(n)
+}
+
+// Plays says how many times a song has been played.
+func Plays(n int64) string {
+	if n == 1 {
+		return T("1 play")
+	}
+	return Tf("%s plays", ShortCount(n))
+}

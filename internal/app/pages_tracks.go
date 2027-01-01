@@ -3,6 +3,7 @@ package app
 import (
 	"github.com/egoist/mygo/ui"
 
+	"bitchord/internal/i18n"
 	"bitchord/internal/music"
 )
 
@@ -22,6 +23,7 @@ type trackListOpts struct {
 	// numbered, its artists under its title where they aren't by.
 	covers   bool
 	headings bool                // the columns' headings, over a line
+	sortKey  *sortKey            // when set, column headings click to sort
 	by       string              // an album's artists, as artistNames joins them
 	header   func(c *ui.Context) // above the headings, between the gutters
 	footer   []func(c *ui.Context)
@@ -56,7 +58,7 @@ func (a *app) listTracks(c *ui.Context, o trackListOpts) {
 	root := a.pageRoot(c)
 	pick := ui.Local(root, "pick", func() trackPick { return trackPick{} })
 	g := a.gutter(c)
-	cols := a.trackCols(c, o.covers)
+	cols := a.trackCols(c, o.covers, tracksHavePlays(o.tracks), o.headings)
 	cols.by = o.by
 	// Rows out of view are not built, their marks with them: a list
 	// scrolled away from its start or end has content under the bars.
@@ -79,7 +81,7 @@ func (a *app) listTracks(c *ui.Context, o trackListOpts) {
 							o.header(c)
 						}
 						if o.headings && len(o.tracks) > 0 {
-							a.trackHeadings(c, cols)
+							a.trackHeadings(c, cols, o.sortKey)
 						}
 					})
 				})
@@ -102,28 +104,36 @@ func (a *app) listTracks(c *ui.Context, o trackListOpts) {
 
 // trackCols is how a list's rows lay out: as a playlist's, with covers, and
 // then which of a track's columns its row shows, its artists and its album
-// each in their own on a page wide enough; by is an album's artists.
+// each in their own on a page wide enough; plays says any track has a play
+// count and there is room to show it; by is an album's artists.
 type trackCols struct {
-	covers, artist, album bool
-	by                    string
+	covers, artist, album, plays, headings bool
+	by                                     string
 }
 
-func (a *app) trackCols(c *ui.Context, covers bool) trackCols {
+func (a *app) trackCols(c *ui.Context, covers, plays, headings bool) trackCols {
 	w := a.contentWidth(c)
-	return trackCols{covers: covers, artist: covers && w >= 600, album: covers && w >= 820}
+	return trackCols{
+		covers:   covers,
+		artist:   covers && w >= 600,
+		album:    covers && w >= 820,
+		plays:    plays && (!covers || w >= 520),
+		headings: headings,
+	}
 }
 
 // The widths of a row's columns, as TracklistGrid's and the album
-// tracklist's: its favourite and its number 32, its length 60, its "…"
-// 32. A row reaches 35 into the gutter before it, the favourite's column
-// in it, and 10 into the one after.
+// tracklist's: its favourite and its number 32, its plays 76, its length 60,
+// its "…" 32. A row reaches 35 into the gutter before it, the favourite's
+// column in it, and 10 into the one after.
 const (
-	trackFavW  = 32
-	trackNumW  = 32
-	trackTimeW = 60
-	trackMoreW = 32
-	trackLeadL = 35
-	trackLeadR = 10
+	trackFavW   = 32
+	trackNumW   = 32
+	trackPlaysW = 76
+	trackTimeW  = 60
+	trackMoreW  = 32
+	trackLeadL  = 35
+	trackLeadR  = 10
 )
 
 // trackRowPad is how far a page's rows are in from its sides.
@@ -133,23 +143,60 @@ func trackRowPad(g float32) (left, right float32) {
 
 // trackHeadings heads the columns of a playlist's tracks as
 // ColumnSectionHeaderTemplate does: 32 tall, in CalloutEmph in the
-// secondary color, from the favourite's column, then a line.
-func (a *app) trackHeadings(c *ui.Context, cols trackCols) ui.Element {
+// secondary color, from the favourite's column, then a line. When key is set,
+// each column heading clicks to sort by that column.
+func (a *app) trackHeadings(c *ui.Context, cols trackCols, key *sortKey) ui.Element {
 	p := a.pal
-	head := func(text string) ui.Element {
-		return ui.Text(c, text).FontSize(typeCaption).FontWeight(weightSemibold).LineHeight(15.0 / typeCaption).TextColor(p.muted).SingleLine()
+	var cur sortSpec
+	if key != nil {
+		cur = a.sortFor(key.route, key.section)
+	}
+	head := func(text string, field sortField, justify ui.Align) ui.Element {
+		if key == nil {
+			el := ui.Text(c, text).FontSize(typeCaption).FontWeight(weightSemibold).LineHeight(15.0 / typeCaption).TextColor(p.muted).SingleLine()
+			if justify != ui.Start {
+				el.TextAlign(justify)
+			}
+			return el
+		}
+		active := cur.by == field
+		b := ui.ButtonBase(c.Key(text)).Row().Height(24).Gap(4).AlignItems(ui.Center).Justify(justify).FocusRing(false).Label(text)
+		fg := p.muted
+		switch {
+		case b.Pressed():
+			fg = p.faint
+		case active, b.Hovered():
+			fg = p.text
+		}
+		b.Children(func() {
+			ui.Text(c, text).FontSize(typeCaption).FontWeight(weightSemibold).LineHeight(15.0 / typeCaption).TextColor(fg).SingleLine()
+			if active {
+				rot := float32(0)
+				if !cur.desc {
+					rot = 180
+				}
+				ui.Icon(c, atWeight(iconDown, symbolMedium)).Size(10, 10).TextColor(p.accentText).Rotate(rot).Shrink(0)
+			}
+		})
+		if b.Clicked() {
+			a.toggleSortColumn(*key, field)
+		}
+		return b
 	}
 	return ui.Column(c.Key("headings")).Margin(0, -trackLeadR+2, 0, -trackFavW).Children(func() {
 		ui.Row(c).Height(32).Padding(0, 10, 0, 0).AlignItems(ui.Center).Children(func() {
 			ui.Box(c).Width(trackFavW).Shrink(0)
-			ui.Box(c).Grow(4).Basis(0).MinWidth(0).Margin(0, 12, 0, 0).Children(func() { head(T("Song")) })
+			ui.Row(c).Grow(4).Basis(0).MinWidth(0).Margin(0, 12, 0, 0).AlignItems(ui.Center).Children(func() { head(T("Song"), sortTitle, ui.Start) })
 			if cols.artist {
-				head(T("Artist")).Grow(3).Basis(0).MinWidth(0)
+				ui.Row(c).Grow(3).Basis(0).MinWidth(0).AlignItems(ui.Center).Children(func() { head(T("Artist"), sortArtist, ui.Start) })
 			}
 			if cols.album {
-				head(T("Album")).Grow(3).Basis(0).MinWidth(0)
+				ui.Row(c).Grow(3).Basis(0).MinWidth(0).AlignItems(ui.Center).Children(func() { head(T("Album"), sortAlbum, ui.Start) })
 			}
-			head(T("Time")).Width(trackTimeW).TextAlign(ui.Center)
+			if cols.plays {
+				ui.Row(c).Width(trackPlaysW).Shrink(0).Margin(0, 12, 0, 0).AlignItems(ui.Center).Justify(ui.End).Children(func() { head(T("Plays"), sortPlays, ui.End) })
+			}
+			ui.Row(c).Width(trackTimeW).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() { head(T("Time"), sortDuration, ui.Center) })
 			ui.Box(c).Width(trackMoreW).Shrink(0)
 		})
 		ui.Box(c).Height(1).Margin(0, 0, 0, trackFavW).Background(p.design.separator)
@@ -240,6 +287,17 @@ func (a *app) trackRowIn(c *ui.Context, tracks []music.Track, i int, cols trackC
 						a.link(c.Key("album"), tr.Album.Name, p.muted, p.text, route{page: pageAlbum, src: tr.Source, id: tr.Album.ID})
 					}
 				})
+			}
+			if cols.plays {
+				if cols.headings {
+					s := ""
+					if tr.Plays > 0 {
+						s = i18n.ShortCount(tr.Plays)
+					}
+					ui.Text(c, s).FontSize(typeBody).FontFeatures("tnum").TextColor(p.muted).Width(trackPlaysW).Shrink(0).Margin(0, 12, 0, 0).TextAlign(ui.End).SingleLine()
+				} else if tr.Plays > 0 {
+					ui.Text(c, i18n.Plays(tr.Plays)).FontSize(typeBody).FontFeatures("tnum").TextColor(p.muted).Shrink(0).Margin(0, 12, 0, 8).SingleLine()
+				}
 			}
 			ui.Text(c, clock(tr.Length())).FontSize(typeBody).FontFeatures("tnum").TextColor(p.muted).Width(trackTimeW).Shrink(0).TextAlign(ui.Center)
 			// MoreGlyphButton, AccessorySecondaryButtonStyle: always there.
@@ -367,11 +425,16 @@ type detail struct {
 	// as a podcast's, which isn't shuffled.
 	tracks []music.Track
 	play   func()
-	// buttons go after Play, as the library's; at the end, Share, if there
-	// is a link to share, and the … button with menu, if set.
-	buttons func()
-	link    string
-	menu    func(m *ui.Menu)
+	// buttons go after Play, as the library's; at the end, A–Z jump (when
+	// jumpTargets is set), Sort (when sortKey and sortFields are set and there
+	// are multiple tracks), Share, if there is a link to share, and the … button
+	// with menu, if set.
+	buttons     func()
+	jumpTargets map[string]int
+	sortKey     *sortKey
+	sortFields  []sortField
+	link        string
+	menu        func(m *ui.Menu)
 }
 
 // detailArtSize is the side of a detail header's artwork on the page: 270
@@ -435,8 +498,16 @@ func (a *app) detailHeader(c *ui.Context, d detail) {
 				if d.buttons != nil {
 					d.buttons()
 				}
-				if d.link != "" || d.menu != nil {
+				canSort := d.sortKey != nil && len(d.sortFields) > 0 && len(d.tracks) > 1
+				canJump := len(d.jumpTargets) > 0
+				if canJump || canSort || d.link != "" || d.menu != nil {
 					ui.Spacer(c)
+				}
+				if canJump {
+					a.jumpDetailButton(c.Key("jump"), d.jumpTargets, a.scrollToListRow)
+				}
+				if canSort {
+					a.sortDetailButton(c.Key("sort"), *d.sortKey, d.sortFields)
 				}
 				if d.link != "" {
 					a.glyphButton(c.Key("share"), iconMenuShare, T("Share")).Menu(a.shareItems(d.link))
@@ -538,6 +609,9 @@ func (a *app) trackShelfItem(c *ui.Context, tracks []music.Track, i int) {
 				ui.Text(c, tr.Name).FontSize(typeBody).LineHeight(16.0 / typeBody).SingleLine()
 				a.artistLinks(c, tr, p.muted, p.text).FontSize(typeBody).SingleLine().Shrink(1).MinWidth(0)
 			})
+			if tr.Plays > 0 {
+				ui.Text(c, i18n.Plays(tr.Plays)).FontSize(typeCaption).FontFeatures("tnum").TextColor(p.muted).SingleLine().Shrink(0).Margin(0, 4, 0, 6)
+			}
 			a.accessoryButton(c.Key("more"), iconMore, T("More"), p.muted).Menu(a.songItems(tr, ""))
 			ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(p.design.separator).PassThrough()
 		})

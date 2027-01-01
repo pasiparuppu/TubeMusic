@@ -42,7 +42,7 @@ const (
 
 // can is what Can says yes to, by the name of the plugin function.
 var can = map[string]bool{
-	"search": true, "playlists": true, "playlist": true, "album": true, "artist": true,
+	"search": true, "suggest": true, "playlists": true, "playlist": true, "album": true, "artist": true,
 	"liked": true, "recent": true, "isLiked": true, "like": true,
 	"createPlaylist": true, "renamePlaylist": true, "deletePlaylist": true,
 	"addToPlaylist": true, "removeFromPlaylist": true, "movePlaylistTrack": true,
@@ -250,7 +250,78 @@ func (s *Source) Search(query string, kind music.SearchKind, offset int) (*music
 	return res, nil
 }
 
-func (s *Source) Suggest(query string) ([]string, error) { return nil, music.ErrUnsupported }
+const maxSuggestions = 10
+
+// Suggest returns names from the local library matching query: artists, albums,
+// songs and playlists whose names start with it first, then those holding all
+// its words, then songs matching across their title, artists and album.
+func (s *Source) Suggest(query string) ([]string, error) {
+	words := tokens(query)
+	if len(words) == 0 {
+		return nil, nil
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	cat := s.cat.Load()
+	s.mu.RLock()
+	playlists := make([]string, len(s.lib.Playlists))
+	for i, p := range s.lib.Playlists {
+		playlists[i] = p.Name
+	}
+	s.mu.RUnlock()
+
+	var prefix, contains, cross []string
+	seen := map[string]bool{}
+	add := func(dst *[]string, name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		*dst = append(*dst, name)
+	}
+	consider := func(name, lower string) {
+		switch {
+		case strings.HasPrefix(lower, q):
+			add(&prefix, name)
+		case matches(lower, words):
+			add(&contains, name)
+		}
+	}
+	for _, a := range cat.artists {
+		consider(a.Name, a.sortName)
+	}
+	for _, al := range cat.albums {
+		consider(al.Name, al.sortName)
+	}
+	for _, it := range cat.items {
+		switch {
+		case strings.HasPrefix(it.sortName, q):
+			add(&prefix, it.Title)
+		case matches(it.sortName, words):
+			add(&contains, it.Title)
+		case matches(it.search, words):
+			add(&cross, it.Title)
+		}
+	}
+	for _, name := range playlists {
+		consider(name, strings.ToLower(name))
+	}
+
+	out := make([]string, 0, min(len(prefix)+len(contains)+len(cross), maxSuggestions))
+	for _, group := range [][]string{prefix, contains, cross} {
+		for _, name := range group {
+			if len(out) >= maxSuggestions {
+				return out, nil
+			}
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
 
 // publicPlaylist is a playlist as it's answered, of the tracks still on disk.
 func publicPlaylist(p *playlist, cat *catalog) music.Playlist {

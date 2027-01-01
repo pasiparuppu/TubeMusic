@@ -375,6 +375,9 @@ func (c *Client) scope() error {
 			c.dataSyncID = normalizeDataSyncID(find(ytcfgDataSync))
 		}
 		if vd := find(ytcfgVisitor); vd != "" {
+			if unescaped, err := url.QueryUnescape(vd); err == nil {
+				vd = unescaped
+			}
 			c.visitor, c.sessionVisitor = vd, true
 		}
 	}

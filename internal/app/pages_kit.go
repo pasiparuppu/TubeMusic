@@ -37,17 +37,46 @@ const (
 	lockupGap = 20
 )
 
+// effectiveWidth is the window's width, or its last non-zero width while
+// minimized (Windows reports a 0x0 client area while minimized), so minimizing
+// never collapses breakpoints or the navigation pane to the rail.
+func (a *app) effectiveWidth(c *ui.Context) float32 {
+	w, _ := c.Size()
+	if w <= 0 && a.lastWinW > 0 {
+		return a.lastWinW
+	}
+	return w
+}
+
+// expectedPageOff is the width taken beside the page before the first layout
+// pass has measured pageRoot's bounds: the sidebar or navigation pane (and
+// main's 1px left border in the layered shell), plus an inline side pane.
+func (a *app) expectedPageOff(c *ui.Context) float32 {
+	w := a.effectiveWidth(c)
+	var off float32
+	if layered {
+		if a.wide(c) && !a.paneCompact {
+			off = paneWidth + 1
+		} else {
+			off = railWidth + 1
+		}
+	} else {
+		off = sidebarWidth
+	}
+	if a.sidePane != sideNone && w >= sidePaneSnap {
+		off += sidePaneWidth
+	}
+	return off
+}
+
 // pageWidth is the width of the page showing: the window's, less what the
 // panes beside it took as it last laid out, which the page measures.
 func (a *app) pageWidth(c *ui.Context) float32 {
-	w, _ := c.Size()
+	w := a.effectiveWidth(c)
 	if a.pageOffOK {
 		return max(w-a.pageOff, 0)
 	}
-	if w >= dockSnap {
-		return w - paneWidth
-	}
-	return w - railWidth
+	return max(w-a.expectedPageOff(c), 0)
 }
 
 // viewPortSmall, viewPortMedium and viewPortLarge are where the design's
@@ -79,11 +108,22 @@ func (a *app) pageRootKeyed(c *ui.Context, key any) ui.Element {
 		a.shelfRoute, a.shelves = a.route, nil
 	}
 	root := ui.Box(c.Key(key)).Grow(1).MinWidth(0)
-	if b := root.Bounds(); b.W > 0 {
-		w, _ := c.Size()
-		if off := w - b.W; !a.pageOffOK || off != a.pageOff {
+	// Skip measuring on frames whose layout is snapping (startup, resize,
+	// maximize, unmaximize, minimize, restore): root.Bounds() still reflects
+	// the previous frame's window size, so w - b.W would record a stale offset
+	// and bounce the page width on the next frame.
+	if !a.snapPane(c) {
+		if b := root.Bounds(); b.W > 0 {
+			w, _ := c.Size()
+			off := w - b.W
+			prev := a.pageOff
+			if !a.pageOffOK {
+				prev = a.expectedPageOff(c)
+			}
 			a.pageOff, a.pageOffOK = off, true
-			c.AnimationFrame()
+			if off != prev {
+				c.AnimationFrame()
+			}
 		}
 	}
 	return root
@@ -202,7 +242,7 @@ func (a *app) separator(c *ui.Context) ui.Element {
 
 // lockupGrid lays n lockups out in rows, as many across as a shelf shows.
 func (a *app) lockupGrid(c *ui.Context, n int, round bool, item func(c *ui.Context, i int)) {
-	across := lockupsAcross(windowWidth(c), round)
+	across := lockupsAcross(a.effectiveWidth(c), round)
 	ui.Grid(c).Columns(across).GapX(lockupGap).GapY(24).Children(func() {
 		for i := range n {
 			item(c, i)
@@ -231,7 +271,7 @@ var shelfPage = ui.Animation{Duration: 400 * time.Millisecond, Ease: fluentDecel
 // page's edges. Under the pointer, arrows at its sides page it, each while
 // there's more that way.
 func (a *app) shelf(c *ui.Context, key string, n int, round bool, item func(c *ui.Context, i int)) {
-	across := lockupsAcross(windowWidth(c), round)
+	across := lockupsAcross(a.effectiveWidth(c), round)
 	w := a.lockupWidth(c, across)
 	a.shelfOf(c, key, n, across, w/2, item)
 }

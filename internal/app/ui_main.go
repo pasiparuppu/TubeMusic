@@ -44,6 +44,19 @@ func (a *app) view(c *ui.Context) {
 		// button that had it.
 		c.OnShortcut(0, ui.KeySpace, a.pl.TogglePlay)
 	}
+	w, h := c.Size()
+	minimized := w <= 0 || h <= 0 || (a.win != nil && a.win.IsMinimized())
+	if !minimized {
+		if a.lastWinW > 0 && w != a.lastWinW {
+			a.snapLayout = true
+			a.pageOffOK = false
+		}
+		a.lastWinW = w
+	}
+	hidden := minimized || c.WindowHidden() || (a.win != nil && !a.win.IsVisible())
+	if a.snapLayout || hidden {
+		a.pageOffOK = false
+	}
 	npOpen, npSettled := a.npState(c)
 	root.Children(func() {
 		if layered {
@@ -53,11 +66,15 @@ func (a *app) view(c *ui.Context) {
 		}
 		a.nowPlayingLayer(c, npOpen, npSettled)
 	})
+	if !hidden {
+		a.snapLayout = false
+	}
 	a.signInDialog(c, a.pal)
 	a.installDialog(c, a.pal)
 	a.playlistNameDialog(c)
 	a.deletePlaylistDialog(c)
 	a.infoDialog(c)
+	a.letterJumpDialog(c)
 	if a.toast != "" {
 		c.Toast(a.toast)
 		a.toast = ""
@@ -110,11 +127,7 @@ func (a *app) shortcuts(c *ui.Context) {
 	a.miniShortcuts(c)
 	c.OnShortcut(ui.Cmd, ui.KeyF, func() {
 		a.nowPlaying = false
-		if layered {
-			// In the pane, which a narrow window opens over the content.
-			a.revealPane(c)
-		}
-		a.searchBox.Focus(c)
+		a.focusSearch(c)
 	})
 	if layered {
 		// The main menu's (MoreButtonFlyout), there being no menu bar.

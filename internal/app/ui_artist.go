@@ -157,10 +157,20 @@ func (a *app) artistPage(c *ui.Context) {
 				})
 				return
 			}
-			a.artistBand(c, d)
-			songs, albums := d.page.Tracks, d.page.Albums
+			songsKey := sortKey{route: a.route, section: "songs"}
+			albumsKey := sortKey{route: a.route, section: "albums"}
+			songs := sortedTracks(d.page.Tracks, a.sortFor(a.route, "songs"))
+			albums := sortedAlbums(d.page.Albums, a.sortFor(a.route, "albums"))
+			a.artistBand(c, d, songs)
 			if len(songs) > 0 {
-				ui.Column(c).PaddingX(g).Children(func() { a.sectionTitle(c, T("Songs"), nil) })
+				ui.Column(c).PaddingX(g).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() { a.sectionTitle(c, T("Songs"), nil) })
+						if len(songs) > 1 {
+							a.sortPill(c.Key("sort-songs"), songsKey, trackSortFields(songs, false))
+						}
+					})
+				})
 				a.trackShelf(c, "songs", songs)
 			}
 			if len(albums) > 0 {
@@ -168,7 +178,12 @@ func (a *app) artistPage(c *ui.Context) {
 					if len(songs) > 0 {
 						a.separator(c)
 					}
-					a.sectionTitle(c, T("Albums"), nil)
+					ui.Row(c).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() { a.sectionTitle(c, T("Albums"), nil) })
+						if len(albums) > 1 {
+							a.sortPill(c.Key("sort-albums"), albumsKey, []sortField{sortTitle, sortReleased})
+						}
+					})
 				})
 				a.shelf(c, "albums", len(albums), false, func(c *ui.Context, i int) {
 					a.albumCard(c.Key(albums[i].ID), &albums[i])
@@ -205,10 +220,9 @@ const (
 // what reads over it in white. Without (HasRegularArtwork), their photo,
 // blurred, over the band's ground, the photo itself round in its middle.
 // Along its foot, Play, their name, following them, and "…".
-func (a *app) artistBand(c *ui.Context, d *artistData) {
+func (a *app) artistBand(c *ui.Context, d *artistData, songs []music.Track) {
 	p := a.pal
 	ar := &d.page.Artist
-	songs := d.page.Tracks
 	lib := a.library
 	top, _ := a.insets(c)
 	g := a.gutter(c)
@@ -318,7 +332,7 @@ func (a *app) artistBand(c *ui.Context, d *artistData) {
 					a.toggleFollow(lib, d)
 				}
 			}
-			if menu := a.artistItems(lib, d); menu != nil {
+			if menu := a.artistItems(lib, d, songs); menu != nil {
 				// HasRegularArtwork has its glyph the accent's.
 				more := a.materialButton(c.Key("more"), iconMore, T("More"))
 				if !uber {
@@ -334,9 +348,8 @@ func (a *app) artistBand(c *ui.Context, d *artistData) {
 // songs, following them or no longer, and sharing their page, as far as
 // there are songs, the source follows artists and it gave a link; nil if
 // none of it is.
-func (a *app) artistItems(lib *library, d *artistData) func(m *ui.Menu) {
+func (a *app) artistItems(lib *library, d *artistData, songs []music.Track) func(m *ui.Menu) {
 	ar := &d.page.Artist
-	songs := d.page.Tracks
 	follow := lib.can("followArtist")
 	if len(songs) < 2 && !follow && ar.URL == "" {
 		return nil

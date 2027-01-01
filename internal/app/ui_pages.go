@@ -21,7 +21,7 @@ func (a *app) homeTitle(c *ui.Context) { a.pageTitle(c, a.builtinTitle("home"), 
 func (a *app) homePage(c *ui.Context) {
 	lib := a.library
 	if lib.home != nil && len(lib.home.Sections) > 0 {
-		a.browseRows(c, lib.home, "", a.homeTitle)
+		a.browseRows(c, lib.home, "", func(c *ui.Context, _ func()) { a.homeTitle(c) })
 		return
 	}
 	loading := lib.homeLoading || !lib.started || lib.accountUnknown()
@@ -226,21 +226,33 @@ func (a *app) playlistPage(c *ui.Context) {
 		a.trackSkeleton(c, s, true, func(c *ui.Context) { a.detailHeaderSkeleton(c, s, false) })
 		return
 	}
-	a.trackRows(c, pl.Tracks, true, func(c *ui.Context) { a.playlistHeader(c, pl) })
+	key := sortKey{route: a.route}
+	curSort := a.sortFor(a.route, "")
+	tracks := sortedTracks(pl.Tracks, curSort)
+	a.listTracks(c, trackListOpts{
+		tracks:   tracks,
+		covers:   true,
+		headings: true,
+		sortKey:  &key,
+		header:   func(c *ui.Context) { a.playlistHeader(c, pl, tracks, curSort, &key) },
+	})
 }
 
 // playlistHeader heads a playlist's page: its cover, its name, who made it,
 // and its buttons, with Save if it isn't the listener's, and the menu of
 // one that is.
-func (a *app) playlistHeader(c *ui.Context, pl *music.Playlist) {
+func (a *app) playlistHeader(c *ui.Context, pl *music.Playlist, tracks []music.Track, curSort sortSpec, key *sortKey) {
 	d := detail{
-		art:    a.coverArt(pl.ImageURL),
-		kind:   T("Playlist"),
-		title:  pl.Name,
-		meta:   i18n.Songs(len(pl.Tracks)),
-		about:  strings.ReplaceAll(strings.TrimSpace(pl.Description), "\n", " "),
-		tracks: pl.Tracks,
-		link:   pl.URL,
+		art:         a.coverArt(pl.ImageURL),
+		kind:        T("Playlist"),
+		title:       pl.Name,
+		meta:        i18n.Songs(len(tracks)),
+		about:       strings.ReplaceAll(strings.TrimSpace(pl.Description), "\n", " "),
+		tracks:      tracks,
+		jumpTargets: trackLetterTargets(tracks, curSort, 1),
+		sortKey:     key,
+		sortFields:  trackSortFields(tracks, true),
+		link:        pl.URL,
 	}
 	if pl.Owner != "" {
 		owner := pl.Owner
@@ -273,10 +285,21 @@ func likedArt(c *ui.Context, size float32) {
 // likedPage lists the songs the listener likes, loaded a page at a time.
 func (a *app) likedPage(c *ui.Context) {
 	lib := a.library
+	key := sortKey{route: a.route}
+	curSort := a.sortFor(a.route, "")
+	tracks := sortedTracks(lib.likedList, curSort)
 	header := func(c *ui.Context) {
-		d := detail{art: likedArt, kind: T("Playlist"), title: a.builtinTitle("liked"), tracks: lib.likedList}
+		d := detail{
+			art:         likedArt,
+			kind:        T("Playlist"),
+			title:       a.builtinTitle("liked"),
+			tracks:      tracks,
+			jumpTargets: trackLetterTargets(tracks, curSort, 1),
+			sortKey:     &key,
+			sortFields:  trackSortFields(tracks, true),
+		}
 		if lib.likedPaged.loaded {
-			d.meta = i18n.Songs(len(lib.likedList))
+			d.meta = i18n.Songs(len(tracks))
 		}
 		a.detailHeader(c, d)
 	}
@@ -288,11 +311,18 @@ func (a *app) likedPage(c *ui.Context) {
 		a.trackSkeleton(c, a.pageShimmer(c), true, header)
 		return
 	}
-	a.trackRows(c, lib.likedList, true, header, func(c *ui.Context) {
-		a.pageFoot(c, &lib.likedPaged, func() { a.loadLikedPage(lib) })
-		if len(lib.likedList) == 0 {
-			a.empty(c, T("Songs you like will show here"))
-		}
+	a.listTracks(c, trackListOpts{
+		tracks:   tracks,
+		covers:   true,
+		headings: true,
+		sortKey:  &key,
+		header:   header,
+		footer: []func(c *ui.Context){func(c *ui.Context) {
+			a.pageFoot(c, &lib.likedPaged, func() { a.loadLikedPage(lib) })
+			if len(lib.likedList) == 0 {
+				a.empty(c, T("Songs you like will show here"))
+			}
+		}},
 	})
 }
 

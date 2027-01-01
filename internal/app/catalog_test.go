@@ -6,12 +6,14 @@ import (
 	"image"
 	"image/draw"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"bitchord/internal/local"
 	"bitchord/internal/music"
 )
 
@@ -378,6 +380,104 @@ func TestSuggestionSearches(t *testing.T) {
 	tt.Frame()
 	if a.route.page != pageSearch || a.route.query != "迷跡波 Live" {
 		t.Fatalf("opened %+v", a.route)
+	}
+}
+
+// Local Files suggests matching songs from the library as the listener types,
+// and choosing one opens its search.
+func TestLocalSuggestions(t *testing.T) {
+	musicDir := t.TempDir()
+	audio, err := os.ReadFile(filepath.Join("..", "player", "testdata", "seek.mp3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Blue Moon.mp3", "Blue Sky.mp3", "Red Sun.mp3"} {
+		if err := os.WriteFile(filepath.Join(musicDir, name), audio[:256], 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := local.New(t.TempDir())
+	src.AddFolders(musicDir)
+	for src.Scanning() {
+		time.Sleep(time.Millisecond)
+	}
+
+	a := newTestApp()
+	lib := newLibrary(src)
+	lib.started, lib.accountAsked = true, true
+	a.libs = []*library{lib}
+	a.allLibs = []*library{lib}
+	a.library = lib
+	a.local = src
+	a.route = route{page: pageHome, src: lib.id}
+	ch := posts(a)
+
+	tt := ui.NewTester(a.view, 1400, 800)
+	tt.Frame()
+	if err := tt.Click("Search"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("blu")
+	tt.Frame()
+	runPost(t, ch)
+	settled(tt)
+	if !tt.HasText("Blue Moon") || !tt.HasText("Blue Sky") || tt.HasText("Red Sun") {
+		t.Fatalf("local suggestions: %+v, texts %q", a.suggestions, tt.Texts())
+	}
+	if err := tt.Click("Blue Moon"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.route.page != pageSearch || a.route.query != "Blue Moon" {
+		t.Fatalf("opened %+v", a.route)
+	}
+}
+
+// Focusing the search box from the rail or Cmd+F while it already holds a query
+// reopens suggestions, and one Down highlights the first hint.
+func TestSearchFocusReopensSuggestions(t *testing.T) {
+	shellOffMac(t)
+	asked := make(chan string, 4)
+	a := newTestApp()
+	ch := posts(a)
+	fake(a).suggest = func(q string) ([]string, error) {
+		asked <- q
+		return []string{"daft punk", "daft punk live"}, nil
+	}
+	tt := ui.NewTester(a.view, 1180, 780)
+	tt.Frame()
+	if err := tt.Click("Search"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("daft")
+	tt.Key(0, ui.KeyEnter)
+	settled(tt)
+	for len(ch) > 0 {
+		(<-ch)()
+	}
+	for len(asked) > 0 {
+		<-asked
+	}
+
+	// Reopening via the rail Search button fetches and shows suggestions.
+	if err := tt.Click("Search"); err != nil {
+		t.Fatal(err)
+	}
+	settled(tt)
+	if q := wait(t, asked, "suggestions on refocus"); q != "daft" {
+		t.Fatalf("suggestions for %q", q)
+	}
+	runPost(t, ch)
+	settled(tt)
+	if !tt.HasText("daft punk") {
+		t.Fatalf("popup missing suggestion; state=%+v", a.suggestions)
+	}
+	// One Down picks the first visible hint immediately.
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.query != "daft punk" || a.route.query != "daft punk" {
+		t.Fatalf("chose query=%q route=%+v", a.query, a.route)
 	}
 }
 
